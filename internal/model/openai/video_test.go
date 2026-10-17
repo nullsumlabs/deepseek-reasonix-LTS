@@ -262,8 +262,7 @@ func swapAfterOpen(t *testing.T, ref provider.VideoRef, other string) {
 		t.Fatal(err)
 	}
 	afterVideoOpen = func(path string) {
-		// Windows refuses to replace an open file, which keeps the same guarantee.
-		if err := os.Rename(elsewhere, path); err != nil && runtime.GOOS != "windows" {
+		if err := os.Rename(elsewhere, path); err != nil {
 			t.Error(err)
 		}
 	}
