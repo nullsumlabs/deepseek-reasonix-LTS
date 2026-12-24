@@ -18,6 +18,9 @@ import (
 func standbyServer(t *testing.T, allowEdit bool) *httptest.Server {
 	t.Helper()
 	t.Setenv("REASONIX_HOME", testenv.TempDir(t))
+	if err := os.WriteFile(config.UserConfigPath(), []byte("[peers]\nenabled = false\ndispatch = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dir := testenv.TempDir(t)
 	path := filepath.Join(dir, "sessions", "me.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -92,6 +95,37 @@ func TestANetworkedClientCannotTurnMessagesOn(t *testing.T) {
 		t.Fatalf("save without the grant = %d %s", status, raw)
 	}
 	if config.UserPeers().Enabled {
+		t.Fatal("the refused save still wrote the user file")
+	}
+}
+
+func TestANetworkedClientCannotAllowAProjectThrough(t *testing.T) {
+	srv := standbyServer(t, false)
+	body := map[string]any{"release_projects": []string{testenv.TempDir(t)}}
+	if status, raw := postSide(t, srv.URL+"/peers/settings", body); status != http.StatusForbidden {
+		t.Fatalf("allowing a project without the grant = %d %s", status, raw)
+	}
+	if got := config.UserPeers().ReleaseProjects; len(got) != 0 {
+		t.Fatalf("the refused save still wrote the user file: %v", got)
+	}
+}
+
+func TestOpeningFoldersWithoutAskingRoundTripsAndANetworkedClientCannotTurnItOn(t *testing.T) {
+	srv := standbyServer(t, true)
+	if getSettings(t, srv.URL).OpenNested {
+		t.Fatal("on by default")
+	}
+	if status, raw := postSide(t, srv.URL+"/peers/settings", map[string]any{"open_nested": true}); status != http.StatusOK {
+		t.Fatalf("save = %d %s", status, raw)
+	}
+	if !getSettings(t, srv.URL).OpenNested || !config.UserPeers().OpenNested {
+		t.Fatal("open_nested was not saved")
+	}
+	locked := standbyServer(t, false)
+	if status, raw := postSide(t, locked.URL+"/peers/settings", map[string]any{"open_nested": true}); status != http.StatusForbidden {
+		t.Fatalf("save without the grant = %d %s", status, raw)
+	}
+	if config.UserPeers().OpenNested {
 		t.Fatal("the refused save still wrote the user file")
 	}
 }

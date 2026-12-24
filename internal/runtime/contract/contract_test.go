@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"reasonix/internal/base/testenv"
 	"reasonix/internal/state/trustedstate"
 )
 
@@ -46,7 +47,7 @@ func TestHostPolicyAcceptsOnlyTightening(t *testing.T) {
 }
 
 func TestSealAndLoadRoundTrip(t *testing.T) {
-	store := trustedstate.Open(t.TempDir(), nil)
+	store := trustedstate.Open(testenv.TempDir(t), nil)
 	c, _ := Accept(nil, "", Derive(Sources{Checks: []string{"A"}}), "task-1")
 	rec, err := Seal(context.Background(), store, "ws", c)
 	if err != nil {
@@ -59,7 +60,7 @@ func TestSealAndLoadRoundTrip(t *testing.T) {
 }
 
 func TestLoadRefusesARecordOfAnotherKind(t *testing.T) {
-	store := trustedstate.Open(t.TempDir(), nil)
+	store := trustedstate.Open(testenv.TempDir(t), nil)
 	_, d, err := store.Append(context.Background(), "ws", "shadow_bundle/1", []byte(`{"criteria":[]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -69,29 +70,6 @@ func TestLoadRefusesARecordOfAnotherKind(t *testing.T) {
 	}
 	if _, err := Load(store, "sha256:"+string(make([]byte, 0))); err == nil {
 		t.Fatal("a malformed record name loaded")
-	}
-}
-
-// Plan criteria are positional within one plan, so what a revision freezes is
-// the commands the plan names for them: renumbering or rewording the criteria
-// between two plans changes nothing, dropping a command is a relaxation.
-func TestPlanChecksAreFrozenByCommandIdentity(t *testing.T) {
-	first, _ := Accept(nil, "", Derive(Sources{PlanChecks: []string{"go test ./...", "go vet ./..."}}), "t")
-	same := Derive(Sources{PlanChecks: []string{"go vet ./...", "go test ./...", "go test ./..."}})
-	if _, dec := Accept(&first, "r", same, "t"); dec != Unchanged {
-		t.Fatalf("the same commands in another order were %s, want unchanged", dec)
-	}
-	fewer := Derive(Sources{PlanChecks: []string{"go test ./..."}})
-	if _, dec := Accept(&first, "r", fewer, "t"); dec != RelaxationRefused {
-		t.Fatalf("dropping a command was %s, want refused", dec)
-	}
-	dropped := Dropped(&first, fewer)
-	if len(dropped) != 1 || dropped[0].Verifier.Identity != "go vet ./..." || dropped[0].Source != SourcePlan {
-		t.Fatalf("Dropped = %+v, want the vet check", dropped)
-	}
-	relaxed := AcceptRelaxation(first, "r", fewer, "user:plan_approval")
-	if relaxed.Revision != 2 || relaxed.Parent != "r" || relaxed.AcceptedBy != "user:plan_approval" || len(relaxed.Criteria) != 1 {
-		t.Fatalf("relaxed = %+v", relaxed)
 	}
 }
 

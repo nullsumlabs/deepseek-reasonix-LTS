@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reasonix/internal/base/testenv"
 	"strings"
 	"testing"
 	"time"
@@ -35,20 +36,20 @@ type Ref struct {
 // Store lays down a 1.x sessions-v4 root the way 1.x writes one: a
 // manifest, and events.frames as begin/event/end batches of zstd frames.
 type Store struct {
-	t    *testing.T
+	t    testing.TB
 	Root string
 	enc  *zstd.Encoder
 	Seq  uint64
 }
 
-func New(t *testing.T) *Store {
+func New(t testing.TB) *Store {
 	t.Helper()
 	enc, err := zstd.NewWriter(nil, zstd.WithEncoderCRC(true))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { enc.Close() })
-	return &Store{t: t, Root: filepath.Join(t.TempDir(), "sessions-v4"), enc: enc}
+	return &Store{t: t, Root: filepath.Join(testenv.TempDir(t), "sessions-v4"), enc: enc}
 }
 
 // Event is one event of a batch: an inline payload, or one kept in the pool.

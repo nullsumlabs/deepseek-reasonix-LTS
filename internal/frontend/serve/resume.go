@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reasonix/internal/base/backgroundwork"
 	"reasonix/internal/state/sessionstore"
 	"strings"
 
@@ -39,44 +40,56 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// resumeInto binds this runtime to the transcript at path, answering with the
-// status a refusal deserves so both the HTTP handler and a hub opening a
-// session in a new pane refuse for the same reasons.
-func (s *Server) resumeInto(path string) (int, error) {
+// sessionFileInDir resolves path to a transcript inside the session directory,
+// answering with the status a refusal deserves.
+func (s *Server) sessionFileInDir(path string) (string, int, error) {
 	dir := s.ctl().SessionDir()
 	if dir == "" {
-		return http.StatusBadRequest, refusal(http.StatusBadRequest, "session.disabled", errors.New("sessions disabled"), nil)
+		return "", http.StatusBadRequest, refusal(http.StatusBadRequest, "session.disabled", errors.New("sessions disabled"), nil)
 	}
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return http.StatusBadRequest, refusal(http.StatusBadRequest, codeSessionBadPath, errors.New("invalid session dir"), nil)
+		return "", http.StatusBadRequest, refusal(http.StatusBadRequest, codeSessionBadPath, errors.New("invalid session dir"), nil)
 	}
 	realDir, dirErr := filepath.EvalSymlinks(absDir)
 	absPath, err := filepath.Abs(strings.TrimSpace(path))
-	if err != nil || !store.IsSessionTranscriptName(filepath.Base(absPath)) {
-		return http.StatusBadRequest, refusal(http.StatusBadRequest, codeSessionBadPath, errors.New("invalid session path"), nil)
+	name := filepath.Base(absPath)
+	if err != nil || !store.IsSessionTranscriptName(name) {
+		return "", http.StatusBadRequest, refusal(http.StatusBadRequest, codeSessionBadPath, errors.New("invalid session path"), nil)
 	}
 	// A 1.x v4 conversation the list offered becomes a transcript here first.
-	if filepath.Dir(absPath) == absDir {
-		if err := sessionstore.PrepareSessionPath(absPath); err != nil {
-			return http.StatusBadRequest, fmt.Errorf("open 1.x session: %w", err)
-		}
+	if absPath, err = prepareResumeSessionPath(absDir, absPath); err != nil {
+		return "", http.StatusBadRequest, fmt.Errorf("open 1.x session: %w", err)
 	}
 	// A transcript that is gone lands here: the delete took the file, and the
 	// list the click came from was drawn before it did.
 	realPath, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
-		return pathUnresolved(err)
+		status, err := pathUnresolved(err)
+		return "", status, err
 	}
 	// A transcript that exists cannot be inside a directory that does not.
 	if errors.Is(dirErr, fs.ErrNotExist) {
-		return http.StatusForbidden, refusal(http.StatusForbidden, codeSessionOutside, errors.New("path outside session dir"), nil)
+		return "", http.StatusForbidden, refusal(http.StatusForbidden, codeSessionOutside, errors.New("path outside session dir"), nil)
 	}
 	if dirErr != nil {
-		return pathUnresolved(dirErr)
+		status, err := pathUnresolved(dirErr)
+		return "", status, err
 	}
 	if realPath == realDir || !strings.HasPrefix(realPath, realDir+string(os.PathSeparator)) {
-		return http.StatusForbidden, refusal(http.StatusForbidden, codeSessionOutside, errors.New("path outside session dir"), nil)
+		return "", http.StatusForbidden, refusal(http.StatusForbidden, codeSessionOutside, errors.New("path outside session dir"), nil)
+	}
+	return realPath, 0, nil
+}
+
+// resumeInto binds this runtime to the transcript at path, answering with the
+// status a refusal deserves so both the HTTP handler and a hub opening a
+// session in a new pane refuse for the same reasons.
+func (s *Server) resumeInto(path string) (int, error) {
+	defer backgroundwork.Shared.Foreground()()
+	realPath, status, err := s.sessionFileInDir(path)
+	if err != nil {
+		return status, err
 	}
 	if sessionstore.IsCleanupPending(realPath) {
 		return http.StatusBadRequest, refusal(http.StatusBadRequest, "session.pending_cleanup", errors.New("session is pending cleanup"), nil)
@@ -107,12 +120,15 @@ func (s *Server) resumeInto(path string) (int, error) {
 		// The lease already moved to the target; re-point it at the session the
 		// controller still owns (best-effort).
 		_ = s.rebindSessionLease(s.ctl().SessionPath())
+		if errors.Is(err, sessionstore.ErrSessionReplayLimitExceeded) {
+			return http.StatusRequestEntityTooLarge, refusal(http.StatusRequestEntityTooLarge, codeSessionReplayLimit, err, map[string]any{"path": realPath})
+		}
 		return http.StatusBadRequest, fmt.Errorf("load session: %w", err)
 	}
 	if hook := resumeBindHookForTest; hook != nil {
 		hook()
 	}
-	if err := s.ctl().Resume(loaded, realPath); err != nil {
+	if err := s.resumeCompositionInto(loaded, realPath); err != nil {
 		// The turn in flight owns the session it is writing to. Binding another
 		// one under it is how the running conversation's output lands in the
 		// transcript the user just switched to.
@@ -147,6 +163,18 @@ func (s *Server) resumeInto(path string) (int, error) {
 	}
 	s.resetSessionView()
 	return http.StatusNoContent, nil
+}
+
+func prepareResumeSessionPath(dir, path string) (string, error) {
+	if filepath.Dir(path) != dir {
+		return path, nil
+	}
+	name := filepath.Base(path)
+	if !filepath.IsLocal(name) {
+		return "", refusal(http.StatusBadRequest, codeSessionBadPath, errors.New("invalid session path"), nil)
+	}
+	path = filepath.Join(dir, name)
+	return path, sessionstore.PrepareSessionPath(path)
 }
 
 // pathUnresolved tells a path that is not there from one the host could not

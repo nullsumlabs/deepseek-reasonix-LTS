@@ -69,7 +69,15 @@ func commandWords(command string) []string {
 	if err != nil || file == nil {
 		return strings.Fields(command)
 	}
+	// Bash reads a backslash as an escape, so an unquoted Windows path loses its
+	// separators; the fields as written keep it, and the cmd.exe that will run the
+	// line reads them that way.
 	var out []string
+	for field := range strings.FieldsSeq(command) {
+		if field = strings.Trim(field, `"'`); strings.Contains(field, `\`) {
+			out = append(out, field)
+		}
+	}
 	syntax.Walk(file, func(node syntax.Node) bool {
 		if word, ok := node.(*syntax.Word); ok {
 			if value, ok := shellparse.StaticWord(word); ok && strings.ContainsAny(value, `/\.`) {
@@ -133,6 +141,14 @@ func projectProgramApproved(opts LoadOptions, program config.ProjectProgram) boo
 // blocks: the script that guards an action is the one thing the agent could
 // otherwise edit to switch the guard off.
 func refuseChangedHook(report *Report, h ResolvedHook) bool {
+	if h.retainedCheck != nil {
+		if err := h.retainedCheck(); err != nil {
+			recordUnevaluable(report, h, fmt.Errorf("%w: %w", ErrApprovalChanged, err))
+			report.Outcomes[len(report.Outcomes)-1].Refusal = err
+			return true
+		}
+		return false
+	}
 	if h.approval == nil {
 		return false
 	}

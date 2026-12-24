@@ -18,7 +18,9 @@ import (
 	"reasonix/internal/platform/computer"
 	"reasonix/internal/platform/wsl"
 
+	"reasonix/internal/base/backgroundwork"
 	"reasonix/internal/base/fileutil"
+	"reasonix/internal/contract/agentcomposition"
 	"reasonix/internal/contract/config"
 	"reasonix/internal/contract/event"
 	"reasonix/internal/contract/provider"
@@ -49,11 +51,13 @@ const runtimePrefix = "/rt/"
 // published under /rt/{id}/; the hub owns only what they share — the auth gate,
 // the workspace tree, and the rule that one session file gets one runtime.
 type Hub struct {
-	currency control.DisplayCurrencyGroup
-	mu       sync.RWMutex
-	runtimes map[string]*Runtime
-	order    []string
-	seq      int
+	skillNotices skillNotices
+	legacy       *hubLegacyListings
+	currency     control.DisplayCurrencyGroup
+	mu           sync.RWMutex
+	runtimes     map[string]*Runtime
+	order        []string
+	seq          int
 
 	opts HubOptions
 	// notes answers the release-notes route; its state outlives one request. Nil reads
@@ -202,31 +206,6 @@ type HubOptions struct {
 	Share *DeviceShare
 }
 
-// OpenRequest asks for a runtime. An empty SessionPath opens a fresh session in
-// Root; a path that is already open focuses that runtime rather than binding a
-// second writer to one transcript.
-type OpenRequest struct {
-	Root        string `json:"root"`
-	SessionPath string `json:"sessionPath"`
-	Model       string `json:"model"`
-}
-
-// RuntimeView is what the frontend needs to address and label a pane.
-type RuntimeView struct {
-	ID          string `json:"id"`
-	Base        string `json:"base"`
-	Root        string `json:"root"`
-	Name        string `json:"name"`
-	SessionPath string `json:"sessionPath,omitempty"`
-	// Set only on a pane driven over SSH. Its absence is what tells the
-	// frontend the pane is this machine's own — the common case stays unmarked.
-	Host string `json:"host,omitempty"`
-	// Set on a pane whose conversation another window holds the write lease
-	// for. It reads like any other; what it cannot do is add to it — said here
-	// so the composer can say so before a line is typed, not after.
-	ReadOnly bool `json:"readOnly,omitempty"`
-}
-
 // NewHub returns an empty hub. Adopt or Open publishes the first runtime.
 func NewHub(opts HubOptions) *Hub {
 	var notes func(context.Context, update.Install, string, bool) (update.VersionNotes, error)
@@ -252,14 +231,21 @@ func (h *Hub) AuthToken() string { return h.auth.Token() }
 // AuthMode reports the shared gate's mode.
 func (h *Hub) AuthMode() string { return h.auth.Mode() }
 
+// share gives a pane what every pane of this hub holds in common: the gate, the
+// surface it files usage under, and the record of skill warnings already shown.
+func (h *Hub) share(srv *Server) {
+	srv.auth = h.auth
+	srv.surface = h.surface()
+	srv.skillNotices = &h.skillNotices
+}
+
 // Adopt takes over a runtime the host assembled before the hub existed — the
 // window's first session — and publishes it under an ID.
 func (h *Hub) Adopt(srv *Server, bc *Broadcaster) (*Runtime, error) {
 	if srv == nil {
 		return nil, nil
 	}
-	srv.auth = h.auth
-	srv.surface = h.surface()
+	h.share(srv)
 	srv.stance = h.stance
 	srv.page = h.opts.Page
 	srv.resolver = h.opts.ProviderResolver
@@ -332,6 +318,11 @@ func (h *Hub) ownSession(srv *Server) (keeper *control.SessionLeaseKeeper, err e
 // Open builds a runtime for req, or returns the one already driving that
 // session. The caller gets a runtime it can address immediately.
 func (h *Hub) Open(ctx context.Context, req OpenRequest) (*Runtime, error) {
+	return h.openBound(ctx, req, nil)
+}
+
+func (h *Hub) openBound(ctx context.Context, req OpenRequest, inherited *agentcomposition.Binding) (*Runtime, error) {
+	defer backgroundwork.Shared.Foreground()()
 	if rt := h.findSession(req.SessionPath); rt != nil {
 		return rt, nil
 	}
@@ -344,6 +335,13 @@ func (h *Hub) Open(ctx context.Context, req OpenRequest) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	binding := inherited
+	if req.SessionPath != "" {
+		binding, err = loadOpenComposition(root, req.SessionPath)
+		if err != nil {
+			return nil, err
+		}
+	}
 	preset := ""
 	savedModel := ""
 	if settings != nil {
@@ -353,7 +351,9 @@ func (h *Hub) Open(ctx context.Context, req OpenRequest) (*Runtime, error) {
 	bc := NewBroadcaster()
 	paneSink := h.decorateSink(bc)
 	build := func(model string, fallback bool) (*boot.BuildResult, error) {
-		return boot.BuildRuntime(ctx, boot.Options{
+		opts := boot.Options{
+			AgentComposition:         req.AgentComposition,
+			Composition:              binding,
 			ComputerDriver:           h.opts.ComputerDriver,
 			Model:                    strings.TrimSpace(model),
 			AgentPreset:              preset,
@@ -362,6 +362,7 @@ func (h *Hub) Open(ctx context.Context, req OpenRequest) (*Runtime, error) {
 			Sink:                     paneSink,
 			NativeSurfaces:           h.opts.NativeSurfaces,
 			Stderr:                   os.Stderr,
+			DiagnosticSink:           h.skillNotices.once(paneSink),
 			StatsSource:              h.surface(),
 			FeedbackSurface:          feedbackSurface(h.surface()),
 			AccountsURL:              accountsBaseURL(),
@@ -370,7 +371,11 @@ func (h *Hub) Open(ctx context.Context, req OpenRequest) (*Runtime, error) {
 			ProviderResolver:         h.opts.ProviderResolver,
 			CleanupPendingReconciler: BackgroundCleanupReconciler,
 			NewConversation:          strings.TrimSpace(req.SessionPath) == "",
-		})
+		}
+		if inherited != nil {
+			return boot.BuildRuntime(ctx, opts)
+		}
+		return buildCompositionOrHistory(ctx, opts)
 	}
 	built, err := build(req.Model, settings == nil)
 	branchModelFallback := false
@@ -390,8 +395,7 @@ func (h *Hub) Open(ctx context.Context, req OpenRequest) (*Runtime, error) {
 	}
 	srv.SetPaneSink(paneSink)
 	srv.AdoptRuntime(built)
-	srv.auth = h.auth
-	srv.surface = h.surface()
+	h.share(srv)
 	srv.resolver = h.opts.ProviderResolver
 	srv.page = h.opts.Page
 	if h.opts.Grant != nil {
@@ -503,12 +507,13 @@ func (rt *Runtime) view() RuntimeView {
 	}
 	ctrl := rt.Server.Controller()
 	return RuntimeView{
-		ID:          rt.ID,
-		Base:        runtimePrefix + rt.ID,
-		Root:        ctrl.WorkspaceRoot(),
-		Name:        fileutil.RootName(ctrl.WorkspaceRoot()),
-		SessionPath: ctrl.SessionPath(),
-		ReadOnly:    !rt.writable(),
+		AgentComposition: compositionControllerView(ctrl),
+		ID:               rt.ID,
+		Base:             runtimePrefix + rt.ID,
+		Root:             ctrl.WorkspaceRoot(),
+		Name:             fileutil.RootName(ctrl.WorkspaceRoot()),
+		SessionPath:      ctrl.SessionPath(),
+		ReadOnly:         !rt.writable(),
 	}
 }
 
@@ -518,6 +523,9 @@ func (rt *Runtime) view() RuntimeView {
 func (rt *Runtime) writable() bool {
 	if rt.Server == nil {
 		return true
+	}
+	if c, ok := rt.Server.Controller().(*control.Controller); ok && c.CompositionExecutionError() != nil {
+		return false
 	}
 	path := strings.TrimSpace(rt.Server.Controller().SessionPath())
 	if path == "" || rt.leases == nil {
@@ -559,6 +567,7 @@ func (h *Hub) Handler() http.Handler {
 	hostMux.HandleFunc("GET /remotes/{host}/probe", h.remoteProbe)
 	hostMux.HandleFunc("POST /remotes/{host}/workspaces", h.addRemoteWorkspace)
 	hostMux.HandleFunc("POST /remotes/{host}/workspaces/remove", h.removeRemoteWorkspace)
+	hostMux.HandleFunc("POST /remotes/{host}/place", h.placeRemoteHost)
 	hostMux.HandleFunc("POST /remotes/remove", h.removeRemoteHost)
 	hostMux.HandleFunc("POST /remotes/open", h.openRemoteRuntime)
 	h.registerTrayRoutes(hostMux)
@@ -580,6 +589,10 @@ func (h *Hub) openRuntime(w http.ResponseWriter, r *http.Request) {
 	var req OpenRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		badBody(w)
+		return
+	}
+	if !hostReach(r) && !deviceMayOpenRoot(req.Root, h.knownRoots()) {
+		refuse(w, http.StatusNotFound, codeDeviceHostOnly, "a paired device cannot use this", nil)
 		return
 	}
 	rt, err := h.Open(r.Context(), req)
@@ -616,15 +629,31 @@ func (h *Hub) routeRuntime(w http.ResponseWriter, r *http.Request) {
 }
 
 // routeDefault keeps an unprefixed client working — a browser opened straight
-// at the port, or an older frontend — by serving the first runtime.
+// at the port, or an older frontend — by serving the first local runtime. With
+// only a remote pane open the request goes to the far kernel, since this side
+// has no server to answer it.
 func (h *Hub) routeDefault(w http.ResponseWriter, r *http.Request) {
 	h.mu.RLock()
-	var rt *Runtime
-	if len(h.order) > 0 {
-		rt = h.runtimes[h.order[0]]
+	var local, far *Runtime
+	for _, id := range h.order {
+		rt := h.runtimes[id]
+		if rt == nil {
+			continue
+		}
+		if rt.remote == nil {
+			local = rt
+			break
+		}
+		if far == nil {
+			far = rt
+		}
 	}
 	h.mu.RUnlock()
-	if rt == nil {
+	if local == nil {
+		if far != nil {
+			refuseDeviceBeforeForwarding(refuseLocalOnly(remoteProxy(far.remote.ep))).ServeHTTP(w, r)
+			return
+		}
 		// A reload with every pane closed still needs the page back. Only past
 		// the gate: "/" is public in token mode so a bare shell can bootstrap.
 		if r.Method == http.MethodGet && r.URL.Path == "/" && h.opts.Page != nil && h.auth.authenticated(r) {
@@ -634,18 +663,19 @@ func (h *Hub) routeDefault(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusServiceUnavailable, "hub.no_runtime_open", "no runtime is open", nil)
 		return
 	}
-	rt.Server.routes().ServeHTTP(w, r)
+	local.Server.routes().ServeHTTP(w, r)
 }
 
 // publish registers a runtime and freezes the handler that serves it. The
 // prefix is stripped here so the runtime's own routes stay unprefixed.
 func (h *Hub) publish(rt *Runtime) error {
 	if rt.remote != nil {
-		rt.handler = http.StripPrefix(runtimePrefix+rt.ID, refuseLocalOnly(remoteProxy(rt.remote.ep)))
+		rt.handler = http.StripPrefix(runtimePrefix+rt.ID, refuseDeviceBeforeForwarding(refuseLocalOnly(remoteProxy(rt.remote.ep))))
 	} else {
 		rt.Server.bindMu.Lock()
 		rt.Server.mu.Lock()
 		ctrl, concrete := rt.Server.ctrl.(*control.Controller)
+		projects := projectBindings{dispatch: h.dispatcherFor(rt), open: openProjects}
 		if concrete {
 			rt.Server.currency = &h.currency
 		}
@@ -660,7 +690,10 @@ func (h *Hub) publish(rt *Runtime) error {
 			}
 		}
 		if concrete {
-			ctrl.SetProjectDispatcher(h.dispatcherFor(rt))
+			rt.Server.mu.Lock()
+			rt.Server.projects = projects
+			projects.bind(ctrl)
+			rt.Server.mu.Unlock()
 		}
 		rt.Server.bindMu.Unlock()
 		rt.Server.bc.observeTree(h.treeChanged)

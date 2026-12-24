@@ -38,6 +38,7 @@ import (
 	"reasonix/internal/ext/plugin"
 	"reasonix/internal/ext/skill"
 	"reasonix/internal/model/billing"
+	"reasonix/internal/model/providerhealth"
 	"reasonix/internal/platform/browser"
 	"reasonix/internal/platform/gitcmd"
 	"reasonix/internal/runtime/agent"
@@ -83,12 +84,19 @@ var errNoSessionPath = errors.New("session has content but no session path; conv
 // Controller drives one chat session. Construct with New; drive with the command
 // methods; observe through the Sink passed in Options.
 type Controller struct {
-	surfacePublications liveSurfacePublications
+	providerHealth        providerhealth.Checker
+	composition           *compositionControl
+	compositionMutationMu sync.Mutex
+	idleObserver          func()
+	surfacePublications   liveSurfacePublications
 	controllerDeps
 
 	guardianPath string // persisted guardian session file ("" when disabled)
 	systemPrompt string
 	commands     atomic.Pointer[[]command.Command]
+	// restateProjection answers "not visible" until a turn is handed to the
+	// runner; a model switch sets it. See projection_debt.go.
+	restateProjection atomic.Bool
 	// hookContexts carries one-shot lifecycle hook context into the next real
 	// user turn without changing the cache-stable system prompt.
 	hookContexts []string
@@ -186,6 +194,9 @@ type Controller struct {
 	// Not reentrant — never call snapshot (or anything that snapshots, such as
 	// recoverInterruptedTurn or maybeColdResumePrune) while holding it.
 	snapshotMu sync.Mutex
+	// grantsMu orders sidecar writes of session grants; the grants are read after
+	// it is held, so the write that runs last carries the latest answers.
+	grantsMu sync.Mutex
 	// turn counts model turns this session, passed to hooks in their payload.
 	turn int
 
@@ -344,10 +355,10 @@ type Options struct {
 	Hooks               *hook.Runner
 	Memory              *memory.Set
 	Cleanup             func()
-	// Balance reads the active provider's optional wallet endpoint. Nil, or a
-	// cache built on an empty URL, means the provider declares none. Hosts that
-	// build several runtimes hand every pane the same cache.
+	// Balance reads the active provider's optional wallet endpoint; nil or an empty
+	// URL means none. Hosts that build several runtimes share one cache across panes.
 	Balance  *billing.Cache
+	Tariff   TariffSource
 	Feedback FeedbackOptions // nil service refuses every feedback call
 	// Jobs is the session-scoped background-job manager (nil disables background jobs).
 	Jobs *jobs.Manager
@@ -391,9 +402,6 @@ type Options struct {
 	ReasoningLanguage string
 	// TurnNarration is brief (default) or detailed; see config.TurnNarration.
 	TurnNarration string
-	// DisableColdResumePrune suppresses the cold-resume cache-state notice.
-	// Resume never rewrites history regardless of this flag.
-	DisableColdResumePrune bool
 	// EmbeddedDiffDetection marks a shell result whose whole output is a unified diff.
 	EmbeddedDiffDetection bool
 	// Shell is the interpreter user-invoked "!" commands run under, so /shell
@@ -478,6 +486,12 @@ func New(opts Options) *Controller {
 		providerResolver:   opts.ProviderResolver,
 		runtimeGeneration:  opts.RuntimeGeneration,
 	}
+	if c.executor != nil {
+		c.bindProjectionSeer(c.deliveredNewest, c.deliveredSees)
+	}
+	c.policy.RepoPrograms = c.repoPrograms
+	c.approval.onGrantChange = func() { go c.persistSessionGrants() }
+	c.restoreSessionGrants(opts.SessionPath)
 	c.adoptSessionResources(opts)
 	c.publishPerProjectContext(opts)
 	if opts.Extensions != nil {
@@ -668,7 +682,7 @@ const ManagedConfigWriteApprovalTool = "config_write"
 
 // planApprovedMessage is the follow-up turn sent once the user approves a plan —
 // the in-context nudge to execute and keep the (already-seeded) task list honest.
-const planApprovedMessage = "Plan approved — plan mode is off. Implement the plan now. The ordinary writer fallback is approved for this execution turn; explicit ask/deny rules and forced fresh reviews still apply. Use this serial workflow: 1) mark the first sub-step in_progress with todo_write (this establishes the task list); 2) execute the sub-step; 3) call complete_step with evidence — the host then marks that sub-step completed and moves the next one to in_progress for you. Repeat 2–3 for each remaining sub-step. You don’t need another todo_write to mark steps completed; each complete_step advances the list. Sign off one sub-step at a time — never batch multiple completions."
+const planApprovedMessage = "Plan approved — plan mode is off. Implement the plan now. The ordinary writer fallback is approved for this execution turn; explicit ask/deny rules still apply. Use this serial workflow: 1) mark the first sub-step in_progress with todo_write (this establishes the task list); 2) execute the sub-step; 3) call complete_step with what is now true — the host then marks that sub-step completed and moves the next one to in_progress for you. Repeat 2–3 for each remaining sub-step. You don’t need another todo_write to mark steps completed; each complete_step advances the list. Sign off one sub-step at a time — never batch multiple completions."
 
 type preparedInvocationTurn struct {
 	composed         string
@@ -1046,7 +1060,7 @@ func (c *Controller) ToolResult(toolID string) *ToolResultData {
 			}
 			for _, tc := range msgs[j].ToolCalls {
 				if tc.ID == toolID {
-					out.Args = tc.Arguments
+					out.Args = tc.ExecutionArguments()
 					return out
 				}
 			}
@@ -1059,63 +1073,6 @@ func (c *Controller) ToolResult(toolID string) *ToolResultData {
 // Host returns the running MCP host (nil when no plugins), for frontends that
 // list servers / resolve MCP prompts.
 func (c *Controller) Host() *plugin.Host { return c.mcp.hostRef() }
-
-// Commands returns the loaded custom slash commands.
-func (c *Controller) Commands() []command.Command {
-	if p := c.commands.Load(); p != nil {
-		return *p
-	}
-	return nil
-}
-
-// ReloadCommands rescans all command directories and hot-swaps the slash_command
-// tool and the internal command slice — no MCP restart, no hook rerun.
-func (c *Controller) ReloadCommands(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-	cmds, loadErr := command.LoadRoots(config.CommandRootsForRoot(c.workspaceRoot)...)
-	var cmdSkills []skill.Skill
-	if !c.skills.noImplicitInvocation {
-		cmdSkills = skill.ModelInvocable(c.SlashSkills())
-	}
-
-	entries := make([]command.SlashEntry, 0, len(cmdSkills)+len(cmds))
-	for _, sk := range cmdSkills {
-		entries = append(entries, command.SlashEntry{
-			Name:        sk.SlashName(),
-			Description: sk.Description,
-			ArgHint:     sk.ArgumentHint,
-			Skill:       true,
-			Unlisted:    func() bool { return !c.skills.pathHits.Eligible(sk) },
-			Render: func(args []string) string {
-				cur, err := c.skills.forModel(sk)
-				if err != nil {
-					return ""
-				}
-				return c.skills.renderInvocation(cur, strings.Join(args, " "))
-			},
-		})
-	}
-	for _, cmd := range cmds {
-		if cmd.Hidden {
-			continue
-		}
-
-		entries = append(entries, command.SlashEntry{
-			Name:        cmd.Name,
-			Description: cmd.Description,
-			ArgHint:     cmd.ArgHint,
-			Render:      func(args []string) string { return cmd.Render(args) },
-		})
-	}
-	c.mcp.registerTool(command.NewSlashCommandTool(entries, c.skills.modelGate()))
-	cmdSlice := cmds
-	c.commands.Store(&cmdSlice)
-	return loadErr
-}
 
 // HookRunner returns the session's hook runner (nil-safe; may hold zero hooks),
 // so a frontend can list the active hooks via `/hooks`.

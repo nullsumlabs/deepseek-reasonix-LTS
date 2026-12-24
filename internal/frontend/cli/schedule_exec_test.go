@@ -19,7 +19,7 @@ import (
 	"reasonix/internal/state/sessionstore"
 )
 
-var observeCeilingTools = []string{"ask", "code_index", "conclude_blocked", "glob", "grep", "ls", "read_file"}
+var observeCeilingTools = []string{"ask", "code_index", "glob", "grep", "ls", "read_file"}
 
 func TestScheduleExecWithoutASupervisorRefuses(t *testing.T) {
 	isolateCLIConfigHome(t)
@@ -156,6 +156,22 @@ func TestScheduleExecRefusesAnEditedManifestAndSpendsNothing(t *testing.T) {
 	}
 	if got := w.runRecord(); got.Charged != 0 {
 		t.Fatalf("charged %d for a run that never called the model", got.Charged)
+	}
+}
+
+// Trust is the person's to withdraw: a schedule confirmed while its project was
+// trusted does not read it once it is not.
+func TestScheduleExecDoesNotReadAProjectThatIsNoLongerTrusted(t *testing.T) {
+	w := newExecWorld(t, "", "Look around.", fakeModelRef, fakeTurn{text: "x", prompt: 1, cl: 1})
+	if err := config.NewProjectGrantStore(config.RootsForHome("").Home()).SetTrust(w.ws, config.WorkspaceTrustDeclined); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := w.supervisor().Run(t.Context(), w.run.TriggerID)
+	if err != nil || rep.Code != schedrun.CodeWorkspaceUntrust || rep.State != schedule.RunFailed {
+		t.Fatalf("Run = %+v, %v", rep, err)
+	}
+	if n := len(w.model.requests()); n != 0 {
+		t.Fatalf("provider saw %d requests from a run in a project nobody trusts", n)
 	}
 }
 

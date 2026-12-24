@@ -34,6 +34,8 @@ export const EN_REMOTE: Record<string, string> = {
   "使用此目录": "Use this folder",
   "该目录下没有子目录 —— 它本身即可作为工作区":
     "Nothing below this folder — it can be the workspace itself",
+  "这台机器不让列出该目录里的内容，但目录存在，可以直接使用它。":
+    "This machine will not list what is inside this folder, but the folder exists — you can use it.",
   "该目录内容过多，仅列出前一部分。如需查找靠后的项，请直接输入路径。":
     "This folder is too big to list whole, so only the first entries are here. If what you want is further down, type its path.",
 
@@ -157,6 +159,7 @@ export const EN_REMOTE: Record<string, string> = {
   "远程连接已断开，请重新连接。": "The remote connection ended. Reconnect to continue.",
   "远程 Studio 拒绝了这次请求。": "Remote Studio refused this request.",
   "请先登录 Reasonix，再打开 Web Studio。": "Sign in to Reasonix before opening Web Studio.",
+  "这台电脑使用的中继地址无法识别，请更新 Web Studio 后再试。": "The relay address this computer uses is not recognised. Update Web Studio and try again.",
   "请先更新这台电脑上的 Studio，再连接。": "Update Studio on this computer before connecting.",
   "无法授权 Web Studio，请重新登录后再试。": "Web Studio could not be authorized. Sign in again and retry.",
   "连接远程 Studio 超时，请检查电脑是否在线。": "Connecting to Remote Studio timed out. Check that the computer is online.",
@@ -249,4 +252,26 @@ export const EN_REMOTE: Record<string, string> = {
   "断开": "Disconnect",
   "还没有手机连上来。": "No phone is connected yet.",
   "连接走的是局域网里的明文 HTTP：同一个网络里的其他人能看到传输内容。在自己家里可以用，咖啡馆、机场这类公共网络不要开。Tailscale 地址的流量本身是加密的。": "The connection is plain HTTP on your local network, so others on the same network can read it. Fine at home; do not turn it on at a café, an airport or any other public network. Traffic to a Tailscale address is already encrypted.",
+  "这台手机的提醒": "This phone's reminders",
+  "电脑有事等你时，这台手机会收到一条通知。通知里只有“哪一类”和数量，不含会话名称、命令或对话内容。默认关闭，只提醒你勾选的几类。": "When something on your computer is waiting for you, this phone gets a notification. It carries only the kind of occasion and a count, never a session name, command or conversation text. Off by default, and only the occasions you tick are sent.",
+  "这个浏览器没有通知能力。iPhone 上通常要先把这个页面添加到主屏幕，再从主屏幕打开。": "This browser cannot receive notifications. On an iPhone you usually need to add this page to the Home Screen and open it from there.",
+  "提醒这台手机": "Remind this phone",
+  "第一次打开时，这台手机会向电脑申请登记，需要你在电脑上批准。": "The first time you switch this on, the phone asks your computer to register it, and you approve that on the computer.",
+  "这台手机在等电脑批准：到电脑上的 设置 → 远程 → 手机通知，点「添加」，然后回来再试。": "This phone is waiting for your computer to approve it: on the computer open Settings → Remote → Phone notifications, press Add, then come back and try again.",
+  "再试一次": "Try again",
+  "电脑已经把这台手机移除了。重新登记会换一把新的密钥，并需要电脑再批准一次。": "The computer has removed this phone. Registering again makes a new key and needs the computer to approve it once more.",
+  "重新登记": "Register again",
+  "有操作要批准": "An action needs approval",
+  "模型要动的东西超出了已经给出的授权": "The model wants to touch something beyond what it was authorised for",
+  "模型向我提问": "The model asks me something",
+  "模型停下来等你回答": "The model has stopped and is waiting for your answer",
+  "一轮出错结束": "A turn ends in an error",
+  "上一次提醒没有送达（推送服务回应 {status}），已自动放慢重试。": "The last reminder was not delivered (the push service answered {status}); retries have been slowed down.",
+  "上一次提醒没有送达，已自动放慢重试。": "The last reminder was not delivered; retries have been slowed down.",
+  "浏览器没有允许通知。请在浏览器的网站设置里允许这个页面发通知，再打开这个开关。": "The browser did not allow notifications. Allow them for this page in the browser's site settings, then switch this on again.",
+  "这个浏览器不能接收提醒。": "This browser cannot receive reminders.",
+  "这台手机还没有被电脑批准。": "This phone has not been approved by the computer yet.",
+  "需要重新登录账号后再试。": "Sign in to your account again, then try again.",
+  "账号服务暂时不可用，请稍后再试。": "The account service is unavailable right now; try again later.",
+  "浏览器没能向它的推送服务登记，所以这台手机暂时收不到提醒。常见原因是网络连不上浏览器厂商的推送服务。": "The browser could not register with its push service, so this phone cannot get reminders for now. A common cause is a network that cannot reach the browser maker's push service.",
 };

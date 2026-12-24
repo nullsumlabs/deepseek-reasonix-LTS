@@ -1,30 +1,35 @@
+import { historyToolId, historyToolItem, prependHistory } from "./history_pages";
+import type { HistoryToolContext } from "../port/session";
+import { foldHistoryItems } from "./fold";
 import { measureInteractions } from "./interactions";
 import { foldExtension } from "./extension";
 import { surfaceHistory } from "../ui/surface/call";
-import type { CostCoverage, Receipt, Tool, WireEvent } from "../port/wire";
+import type { CostCoverage, Tool, WireEvent } from "../port/wire";
 import { noteTool, type Executions } from "./executions";
 import { estimateTokens, sample } from "../port/tokens";
 import type { HistoryMessage } from "../port/port";
 import { plural, t } from "../i18n";
 import { currentStep, stepDone, stepLabel } from "./session_types";
-import type { Item, Metrics, PlanStep, RememberedFact, RuntimeNotice, SessionState, TodoStatus, TurnTerminal, Waiting } from "./session_types";
-import { foldUsage, quoteAmount } from "./usage";
+import type { CurrencyAmount, Item, Metrics, PlanStep, RememberedFact, RuntimeNotice, SessionState, TodoStatus, TurnTerminal, Waiting } from "./session_types";
+import { DEFAULT_CURRENCY, foldUsage, quoteAmount } from "./usage";
 
 // The types live next door; this stays their way in, so no reader of a
 // session has to know they were split off.
 import { splitProviderSearch } from "./providersearch";
 
-export type { Item, Metrics, PlanStep, RememberedFact, RuntimeNotice, SessionState, TodoStatus, TurnTerminal, Waiting };
+export type { CurrencyAmount, Item, Metrics, PlanStep, RememberedFact, RuntimeNotice, SessionState, TodoStatus, TurnTerminal, Waiting };
 export { currentStep, stepDone, stepLabel };
 import { askAnnounced, askEngaged, askFromCall, promptOpen, prompted, sealByReceipt } from "./prompts";
+import { stampPlan } from "./plan_card";
 import { nameTurnStart, othersSteer } from "./turn_start";
-import { appendText, foldMessage, sealSay } from "./say";
+import { appendText, foldMessage, sealSay, stopThought } from "./say";
 import { nextId } from "./ids";
 import { worked } from "./worked";
 import { chipLabel, IDLE, RUNNING } from "./chip";
 import { foldStall } from "./stall";
-import { nameQueued, withoutPendingRow } from "./queued";
-import { dropTool, foldLastRead, foldProgress, foldTool, isSubagentProgress, mergeReads, notePhase, noteRan } from "./fold";
+import { nameQueued, QUEUE_HELD, withoutPendingRow } from "./queued";
+import { capToolOutput } from "./outputcap";
+import { dropTool, foldProgress, foldTool, isSubagentProgress, mergeReads, notePhase, noteRan } from "./fold";
 import { rebuild } from "./rebuild";
 export { chipLabel };
 export { quoteAmount };
@@ -32,11 +37,11 @@ export { quoteAmount };
 // doing is what the status chip prints. These two values are also read back by
 // the reducer, so they get a name: a comparison against a sentence is one copy
 // pass away from never matching again, and nothing fails when it stops.
-const WAITING_WORKSPACE = "等待工作区";
+const WAITING_WORKSPACE = "app.waiting_for_the_workspace";
 // What the turn is doing between a tool finishing and the model's next packet.
 // The chip used to keep printing the tool that had already returned, so the
 // one stretch nothing is on screen for looked like the one stretch it hung.
-const WAITING_MODEL = "等待模型回复";
+const WAITING_MODEL = "composer.waiting_for_the_model";
 
 export const initialState: SessionState = {
   interactionIDs: { asked: [], answered: [] },
@@ -53,9 +58,9 @@ export const initialState: SessionState = {
   plan: [],
   outWindow: [],
   outLive: 0,
-  metrics: { hit: 0, miss: 0, out: 0, bySource: {}, cost: 0, currency: "¥",
+  metrics: { hit: 0, miss: 0, out: 0, bySource: {}, cost: [], turn: [],
     prefixHash: "", prefixChanged: false, prefixReasons: [], bodyChanged: false, carriedMessages: 0, toolSchema: 0,
-    estimated: false, coverage: "none", incompleteReason: "", alt: null, turn: 0, rounds: [] },
+    estimated: false, coverage: "none", incompleteReason: "", alt: null, rounds: [] },
   waiting: {},
   running: false,
   doing: IDLE,
@@ -82,7 +87,7 @@ export const localId = nextId;
 //
 // A backgrounded command is not caught by this: it answers with a result the
 // moment it is launched, so its card is already settled when the turn ends.
-const NO_REPORT = "这一步没有回报结果就随本轮结束了";
+const NO_REPORT = "app.this_step_ended_with_the";
 
 // A call still on its streaming placeholder is the other case, and the opposite
 // claim: no arguments ever reached it, so it never ran and nothing on disk
@@ -109,8 +114,8 @@ function sealTurn(items: Item[], err?: string): Item[] {
   if (stillborn > 0) {
     const text = plural(
       stillborn,
-      "另有 1 个调用尚未开始，未修改任何文件",
-      "另有 {n} 个调用尚未开始，均未修改任何文件",
+      "app.n_1_call_never_got_started",
+      "app.n_calls_never_got_started",
     );
     sealed.push({ t: "notice", id: nextId(), level: "info", text });
   }
@@ -120,8 +125,6 @@ function sealTurn(items: Item[], err?: string): Item[] {
   // the flag is the identity, and its err only repeats the sentinel.
   return [...sealed, { t: "notice" as const, id: nextId(), level: "error", text: err }];
 }
-
-
 // The card reads the call's own arguments: they carry what was saved and how it
 // will be recalled, which the tool's textual receipt does not.
 function parseRemembered(tool: Tool): RememberedFact | null {
@@ -209,6 +212,7 @@ function entering(prev: SessionState, next: SessionState, ev: SessionEvent): Par
 export type SessionEvent =
   | WireEvent
   | { kind: "__restore"; items: Item[]; plan?: PlanStep[]; executions: Executions }
+  | { kind: "__history_prepend"; items: Item[]; executions: Executions }
   | { kind: "__extension_snapshot"; surfaces: import("../port/wire").ExtensionSurface[] }
   | { kind: "__todos"; plan: PlanStep[] }
   | { kind: "__totals"; hit: number; miss: number; cost?: number; currency?: string; coverage?: CostCoverage; incompleteReason?: string }
@@ -222,6 +226,7 @@ export type SessionEvent =
   | { kind: "__decided"; id: string; verdict?: string; answers?: string[][]; values?: Record<string, unknown> }
   | { kind: "__forgot"; id: string }
   | { kind: "__runtime_seen"; id: string }
+  | { kind: "__queue_resumed" }
   // The transcript has drawn these cards, so their one entrance is spent.
   // Render says when, not the animation: a card can leave the document before
   // its animation ends, and reduced motion runs no animation at all.
@@ -239,6 +244,7 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
     return left.length === s.entranceOwed.length ? s : { ...s, entranceOwed: left };
   }
   if (ev.kind === "__runtime_seen") return { ...s, runtime: s.runtime.filter((n) => n.id !== ev.id) };
+  if (ev.kind === "__queue_resumed") return s.runtime.some((n) => n.code === QUEUE_HELD) ? { ...s, runtime: s.runtime.filter((n) => n.code !== QUEUE_HELD) } : s;
   if (ev.kind === "rewind_changed") return { ...s, rewindMoved: s.rewindMoved + 1 };
   if (ev.kind === "inbox_changed") return { ...s, queueMoved: s.queueMoved + 1 };
   if (ev.kind === "browser_tabs_changed") return { ...s, browserTabsMoved: s.browserTabsMoved + 1 };
@@ -306,14 +312,15 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
   // A rebuild re-reads the record while the turn may still be writing it; the
   // merge goes by identity, and an open prompt or extension is not in the
   // record at all — both belong to this pane until it is rebound.
+  if (ev.kind === "__history_prepend") return prependHistory(s, ev);
   if (ev.kind === "__restore") {
     const merged = rebuild(s, ev);
-    return ev.plan ? { ...merged, plan: livePlan(ev.plan) } : merged;
+    return ev.plan ? { ...merged, plan: livePlan(ev.plan), items: stampPlan(merged.items, ev.plan) } : merged;
   }
   // The kernel's canonical task list, asked for rather than re-derived: the
   // advances are not todo_write calls, and the refused writes are.
   if (ev.kind === "__todos") {
-    return { ...s, plan: livePlan(ev.plan) };
+    return { ...s, plan: livePlan(ev.plan), items: stampPlan(s.items, ev.plan) };
   }
   // The session's own running totals, read back from the kernel rather than
   // restarted here: a count that begins at zero makes the next request the whole
@@ -332,8 +339,8 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
         ...s.metrics,
         hit: ev.hit,
         miss: ev.miss,
-        cost: ev.cost ?? s.metrics.cost,
-        currency: ev.currency || s.metrics.currency,
+        // The kernel's one priced total replaces the live buckets; joining it would mix answers.
+        cost: ev.cost === undefined ? s.metrics.cost : [{ currency: ev.currency || s.metrics.cost[0]?.currency || DEFAULT_CURRENCY, amount: ev.cost }],
         coverage: ev.coverage ?? s.metrics.coverage,
         incompleteReason: ev.coverage ? ev.incompleteReason ?? "" : s.metrics.incompleteReason,
       },
@@ -342,7 +349,10 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
   // /status's own answer, because the record cannot end a turn: the kernel
   // commits a text-only round before it decides whether the turn continues,
   // so only the kernel saying idle can close one. Equal answers fold to s.
-  if (ev.kind === "__running") return s.running === ev.running ? s : { ...s, running: ev.running };
+  if (ev.kind === "__running") {
+    const items = ev.running ? s.items : sealSay(s.items, true);
+    return s.running === ev.running && items === s.items ? s : { ...s, running: ev.running, items };
+  }
   // A wait only text or reasoning could end outlived every turn whose first
   // packet was a tool call: the retry line and its clock stayed up for the rest
   // of the turn, over calls that were running fine.
@@ -368,12 +378,12 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
       // twice: no seal — calls still run, a prompt is still owed — but naming
       // still runs, because the row may have been sent between the two.
       if (s.running && ev.msgIndex !== undefined && ev.msgIndex === s.turnMsgIndex) return nameTurnStart(s, ev);
-      return nameTurnStart({ ...s, running: true, runSince: Date.now(), doing: "运行中", terminal: null, outLive: 0, turnModel: ev.modelRef || s.turnModel, waiting: { ttftSince: Date.now() }, turnMsgIndex: ev.msgIndex ?? s.turnMsgIndex, items: sealTurn(sealSay(s.items, true)) }, ev);
+      return nameTurnStart({ ...s, metrics: { ...s.metrics, turn: [] }, running: true, runSince: Date.now(), doing: "common.running", terminal: null, outLive: 0, turnModel: ev.modelRef || s.turnModel, waiting: { ttftSince: Date.now() }, turnMsgIndex: ev.msgIndex ?? s.turnMsgIndex, items: sealTurn(sealSay(s.items, true)) }, ev);
 
     case "reasoning":
       return {
         ...s,
-        doing: "思考中",
+        doing: "composer.thinking",
         outWindow: sample(s.outWindow, estimateTokens(ev.text ?? ""), Date.now()),
         outLive: s.outLive + estimateTokens(ev.text ?? ""),
         items: appendText(s.items, ev.text ?? "", "reasoning", ev.source, ev.modelRef || s.turnModel),
@@ -382,7 +392,7 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
     case "text":
       return {
         ...s,
-        doing: "正在回答",
+        doing: "composer.answering",
         outWindow: sample(s.outWindow, estimateTokens(ev.text ?? ""), Date.now()),
         outLive: s.outLive + estimateTokens(ev.text ?? ""),
         items: appendText(s.items, ev.text ?? "", "text", ev.source, ev.modelRef || s.turnModel),
@@ -393,7 +403,7 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
 
     case "tool_dispatch":
       return ev.tool
-        ? { ...s, doing: ev.tool.name, executions: noteTool(s.executions, ev.tool, false), items: foldTool(s.items, ev.tool, true) }
+        ? { ...s, doing: ev.tool.name, executions: noteTool(s.executions, ev.tool, false), items: foldTool(ev.tool.parentId ? s.items : ev.tool.partial ? stopThought(s.items) : sealSay(s.items), ev.tool, true) }
         : s;
 
     case "tool_progress":
@@ -430,7 +440,7 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
         executions,
         doing: handedBack ? WAITING_MODEL : s.doing,
         waiting: handedBack ? { ...s.waiting, ttftSince: Date.now() } : s.waiting,
-        items: mergeReads(foldTool(s.items, ev.tool, false)),
+        items: stampPlan(mergeReads(foldTool(s.items, capToolOutput(ev.tool), false)), plan !== s.plan ? plan : null),
       };
     }
 
@@ -453,7 +463,7 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
     }
 
     case "approval_request":
-      return ev.approval ? prompted(s, "等待批准", { t: "approval", id: nextId(), a: ev.approval }) : s;
+      return ev.approval ? prompted(s, "app.waiting_for_approval", { t: "approval", id: nextId(), a: ev.approval }) : s;
 
     case "ask_request":
       return ev.ask ? askAnnounced(s, ev.ask) : s;
@@ -610,10 +620,10 @@ function apply(s: SessionState, ev: SessionEvent): SessionState {
         ...s,
         running: false,
         terminal: turnTerminal(ev),
-        doing: ev.outcome === "no_progress" ? "已暂停" : ev.cancelled ? "已取消" : ev.err ? "已中断" : "已完成",
+        doing: ev.outcome === "no_progress" ? "app.held" : ev.cancelled ? "common.cancelled" : ev.err ? "common.interrupted" : "common.done_2",
         waiting: {},
         plan: livePlan(s.plan),
-        items: withReceipt([...sealTurn(sealSay(s.items, true), ev.outcome === "no_progress" || ev.cancelled ? undefined : ev.err), ...worked(ev.workDurationMs, ev.workStartedAt)], ev.receipt),
+        items: [...sealTurn(sealSay(s.items, true, ev.cancelled ? "stopped" : ev.err && ev.outcome !== "no_progress" ? "failed" : undefined), ev.outcome === "no_progress" || ev.cancelled ? undefined : ev.err), ...worked(ev.workDurationMs, ev.workStartedAt)],
       };
 
     default:
@@ -634,14 +644,6 @@ function turnTerminal(ev: WireEvent): TurnTerminal {
   return { kind: "completed" };
 }
 
-// withReceipt appends the turn's completion record when the kernel says it has
-// something to say. Whether the card is drawn is the reader's choice, made at
-// render time, so the record stays in the transcript either way.
-function withReceipt(items: Item[], r?: Receipt): Item[] {
-  if (!r?.saysSomething) return items;
-  return [...items, { t: "receipt", id: nextId(), r }];
-}
-
 // The kernel wraps each user turn in control-plane blocks. They are
 // instructions to the model, not something the user said, so they never reach
 // the transcript. This list mirrors agent.TransientUserBlockTags by hand, and
@@ -650,7 +652,7 @@ function withReceipt(items: Item[], r?: Receipt): Item[] {
 // eleven. The server strips these before /history now — this is what covers
 // sessions already on disk.
 const CONTROL =
-  /<(reasoning-language|turn-narration|response-language|execution-policy|memory-update|background-jobs|active-goal|autoresearch-runtime|hook-context|available-skills|current-date|project-instructions|project-rules|scoped-rules|capability-route|interrupted-turn-recovery|workspace|scheduled-run|mcp-prompt-failure|refused-calls)[\s\S]*?<\/\1>\s*/g;
+  /<(reasoning-language|turn-narration|response-language|execution-policy|memory-update|background-jobs|active-goal|autoresearch-runtime|hook-context|available-skills|current-date|session-scratch|project-instructions|project-rules|scoped-rules|capability-route|interrupted-turn-recovery|workspace|scheduled-run|mcp-prompt-failure|refused-calls)[\s\S]*?<\/\1>\s*/g;
 const stripControl = (s: string) => s.replace(CONTROL, "").trim();
 
 // A plan that ran to the end is spent: struck through in the rail it reads as
@@ -688,15 +690,25 @@ export function todoStep(x: { content?: string; status?: string; activeForm?: st
 // task list is not rebuilt here and is not derivable here: complete_step
 // advances it without writing one, and a refused todo_write writes one the
 // kernel does not hold.
-export function fromHistory(msgs: HistoryMessage[]): { items: Item[]; executions: Executions } {
+export function fromHistory(msgs: HistoryMessage[], options: { snapshot?: string; toolContext?: HistoryToolContext[]; turnStartedAt?: number } = {}): { items: Item[]; executions: Executions } {
+  let index = 0, part = 0;
+  const allocate = () => options.snapshot ? `history:${options.snapshot}:${index}:${part++}` : nextId();
   const out: Item[] = [];
   const calls = new Map<string, number>();
   // What /history can say about a call: that it ran, and under what name. It
   // carries no error field, so a rebuilt execution has no outcome — which is
   // the honest answer, not the answer "succeeded".
   const executions: Executions = {};
-  let turnStart: number | undefined;
+  let turnStart: number | undefined = options.turnStartedAt;
+  for (const ref of options.toolContext ?? []) {
+    if (!ref.call.id) continue;
+    calls.set(ref.call.id, out.length);
+    executions[ref.call.id] = { name: ref.call.name };
+    out.push(historyToolItem(ref.call, historyToolId(options.snapshot ?? "", ref.messageIndex, ref.ordinal), true));
+  }
   for (const m of msgs) {
+    index = m.msgIndex ?? index + 1;
+    part = 0;
     if (m.role === "system") continue;
     if (m.role === "user") {
       if (!m.steer && !m.hostAuthored) turnStart = m.createdAt;
@@ -709,7 +721,7 @@ export function fromHistory(msgs: HistoryMessage[]): { items: Item[]; executions
       // after an upgrade as well as for newly written history.
       const legacyHostRepair = m.content.startsWith("The following tools are unavailable in the current workflow phase:");
       const text = m.hostAuthored || legacyHostRepair ? "" : stripControl(m.content);
-      if (text) out.push({ t: "user", id: nextId(), text, msgIndex: m.msgIndex, steer: m.steer, via: m.via, attachments: m.attachments, at: m.createdAt });
+      if (text) out.push({ t: "user", id: allocate(), text, msgIndex: m.msgIndex, steer: m.steer, via: m.via, attachments: m.attachments, at: m.createdAt });
       continue;
     }
     if (m.role === "assistant") {
@@ -723,45 +735,33 @@ export function fromHistory(msgs: HistoryMessage[]): { items: Item[]; executions
         // Thinking came before the search that follows it, so it cannot ride the
         // next text part when the turn opened with a search.
         if (reasoning && (parts.length === 0 || parts[0].search)) {
-          out.push({ t: "say", id: nextId(), text: "", reasoning, done: true, model: m.modelRef, thoughtMs: m.thoughtMs });
+          out.push({ t: "say", id: allocate(), text: "", reasoning, done: true, model: m.modelRef, thoughtMs: m.thoughtMs });
           reasoning = undefined;
         }
         for (const part of parts) {
           if (part.search) {
             out.push({
               t: "tool",
-              id: nextId(),
-              tool: { id: nextId(), name: "web_search", output: part.text, readOnly: true },
+              id: allocate(),
+              tool: { id: allocate(), name: "web_search", output: part.text, readOnly: true },
               running: false,
               children: [],
             });
             continue;
           }
           if (!part.text && !reasoning) continue;
-          out.push({ t: "say", id: nextId(), text: part.text, reasoning, done: true, model: m.modelRef, thoughtMs: reasoning ? m.thoughtMs : undefined });
+          out.push({ t: "say", id: allocate(), text: part.text, reasoning, done: true, model: m.modelRef, thoughtMs: reasoning ? m.thoughtMs : undefined });
           reasoning = undefined;
         }
-        out.push(...worked(m.workDurationMs, turnStart));
+        out.push(...worked(m.workDurationMs, turnStart).map((item) => options.snapshot ? { ...item, id: allocate() } : item));
       }
-      for (const c of m.toolCalls ?? []) {
+      for (const [ordinal, c] of (m.toolCalls ?? []).entries()) {
         if (c.id) {
           calls.set(c.id, out.length);
           executions[c.id] = { name: c.name };
         }
-        out.push({
-          t: "tool",
-          id: nextId(),
-          tool: {
-            id: c.id,
-            name: c.name,
-            args: c.arguments,
-            readOnly: true,
-            resolvedName: c.resolvedName,
-            capabilityId: c.capabilityId,
-          },
-          running: false,
-          children: [],
-        });
+        const id = options.snapshot ? historyToolId(options.snapshot, index, ordinal) : allocate();
+        out.push(historyToolItem(c, id, !!options.snapshot));
       }
       continue;
     }
@@ -778,22 +778,18 @@ export function fromHistory(msgs: HistoryMessage[]): { items: Item[]; executions
         }
         out[at] = {
           ...prev,
-          tool: {
+          tool: capToolOutput({
             ...prev.tool,
             output: m.content,
+            deliveries: m.deliveries,
             ...(m.outputDiff ? { outputDiff: true } : {}),
             ...(m.toolFailed ? { err: m.content, refusalCode: m.toolRefusalCode } : {}),
-          },
+          }),
         };
       }
     }
   }
   // A reload has to fold reads the same way the live stream does, or the same
   // conversation reads differently before and after a reopen.
-  const merged: Item[] = [];
-  for (const it of out) {
-    merged.push(surfaceHistory(it));
-    foldLastRead(merged);
-  }
-  return { items: merged, executions };
+  return { items: foldHistoryItems(out.map(surfaceHistory)), executions };
 }

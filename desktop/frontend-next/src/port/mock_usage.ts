@@ -1,8 +1,42 @@
-import type { UsageQuery, UsageReport } from "./port";
+import type { UploadReport, UsageHour, UsageQuery, UsageReport } from "./port";
 import { USAGE_PRICED, USAGE_TOKENS } from "./mock_memory";
 import { DEFAULT_USAGE_DAYS } from "./usage";
 
 const DAY_MS = 864e5;
+
+const HOUR_WEIGHTS = [0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 5, 5, 4, 3, 5, 6, 4, 3, 2, 2, 1, 0, 0, 0];
+
+// The fixture's single-day window gets the same hour shape the kernel sends.
+function mockHourly(day: UsageReport["daily"][number]): UsageHour[] {
+  const sum = HOUR_WEIGHTS.reduce((a, b) => a + b, 0);
+  const amount = Number(day.cost?.[0]?.amount ?? 0);
+  const currency = day.cost?.[0]?.currency ?? "CNY";
+  const buckets = HOUR_WEIGHTS.map((weight, hour) => {
+    const total = Math.round((day.total * weight) / sum);
+    const byModel: Record<string, number> = total ? { "deepseek/deepseek-flash": total } : {};
+    const byProvider: Record<string, number> = total ? { deepseek: total } : {};
+    return {
+      hour: `${String(hour).padStart(2, "0")}:00`,
+      total,
+      byModel,
+      byProvider,
+      requests: Math.round(total / 20_000),
+      turns: Math.round(total / 150_000),
+      cacheHit: Math.round(total * 0.92),
+      cacheMiss: Math.round(total * 0.08),
+      cost: total && amount ? [{ amount: ((amount * weight) / sum).toFixed(4), currency }] : undefined,
+    };
+  });
+  // Rounding each bucket must not change the day's total the card reports.
+  const delta = day.total - buckets.reduce((a, b) => a + b.total, 0);
+  if (delta !== 0) {
+    const at = HOUR_WEIGHTS.indexOf(Math.max(...HOUR_WEIGHTS));
+    buckets[at].total += delta;
+    buckets[at].byModel["deepseek/deepseek-flash"] = (buckets[at].byModel["deepseek/deepseek-flash"] ?? 0) + delta;
+    buckets[at].byProvider.deepseek = (buckets[at].byProvider.deepseek ?? 0) + delta;
+  }
+  return buckets;
+}
 
 function parseDay(value: string): number {
   const parsed = Date.parse(`${value}T00:00:00Z`);
@@ -46,9 +80,11 @@ export function mockUsage(query: number | UsageQuery): UsageReport {
       requests: Math.round(total / 20_000), turns: Math.round(total / 150_000),
       cacheHit: Math.round(total * 0.92), cacheMiss: Math.round(total * 0.08),
       cost: amount ? [{ amount, currency: "CNY" }] : undefined,
+      estimateCost: i >= count - 2 && total > 0 ? [{ amount: i === count - 1 ? "2.8" : "3.5", currency: "CNY" }] : undefined,
     };
   });
   const tokens = daily.reduce((a, d) => a + d.total, 0);
+  const hourly = count === 1 && daily[0] ? mockHourly(daily[0]) : undefined;
   return {
     from: daily[0]?.day ?? "", to: daily.at(-1)?.day ?? "",
     tokens, requests: daily.reduce((a, d) => a + d.requests, 0),
@@ -56,9 +92,11 @@ export function mockUsage(query: number | UsageQuery): UsageReport {
     cache_hit: daily.reduce((a, d) => a + d.cacheHit, 0),
     cache_miss: daily.reduce((a, d) => a + d.cacheMiss, 0),
     cost: [{ amount: "10.4882", currency: "CNY" }],
+    estimateCost: daily.some((d) => d.estimateCost) ? [{ amount: "6.3", currency: "CNY" }] : undefined,
     active_days: daily.filter((d) => d.total > 0).length,
     top_model: "deepseek/deepseek-flash", top_provider: "deepseek",
     daily,
+    hourly,
     models: [
       { model: "deepseek/deepseek-flash", provider: "deepseek", tokens: Math.round(tokens * 0.597), percent: 59.7 },
       { model: "deepseek-flash/deepseek-flash", provider: "deepseek-flash", tokens: Math.round(tokens * 0.401), percent: 40.1 },
@@ -67,6 +105,23 @@ export function mockUsage(query: number | UsageQuery): UsageReport {
     providers: [
       { provider: "deepseek", tokens: Math.round(tokens * 0.599), percent: 59.9 },
       { provider: "deepseek-flash", tokens: Math.round(tokens * 0.401), percent: 40.1 },
+    ],
+  };
+}
+
+// A fortnight of uploads with quiet days, two providers and one heavy day.
+export function mockUploadUsage(days: number): UploadReport {
+  const shown = Math.min(days, 14);
+  const daily = Array.from({ length: shown }, (_, i) => ({
+    day: new Date(Date.now() - (shown - 1 - i) * DAY_MS).toISOString().slice(0, 10),
+    bytes: [0, 18e6, 240e6, 410e6, 95e6, 0, 0, 120e6, 760e6, 330e6, 40e6, 0, 210e6, 150e6][i] ?? 0,
+  }));
+  const total = daily.reduce((n, d) => n + d.bytes, 0);
+  return {
+    from: daily[0]?.day ?? "", to: daily[daily.length - 1]?.day ?? "", bytes: total, requests: 1280, daily,
+    providers: [
+      { provider: "deepseek", bytes: Math.round(total * 0.86), requests: 1100, percent: 86 },
+      { provider: "relay-work", bytes: Math.round(total * 0.14), requests: 180, percent: 14 },
     ],
   };
 }

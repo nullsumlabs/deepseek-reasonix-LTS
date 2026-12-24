@@ -14,8 +14,8 @@ import (
 // CompletionTokens reported by thinking-capable models. FinishReason carries
 // the model's last reported choices[0].finish_reason so the agent can surface
 // abnormal terminations ("length", "content_filter", "repetition_truncation").
-// Estimated marks counts reconstructed locally because the provider's terminal
-// usage record did not arrive; exact provider usage leaves it false.
+// Estimated marks reconstructed counts or partial interrupted-response usage.
+// Neither certifies a complete bill; exact terminal provider usage leaves it false.
 type Usage struct {
 	PromptTokens           int
 	CompletionTokens       int
@@ -72,6 +72,10 @@ type Pricing struct {
 	Input    float64 `toml:"input"`     // per 1M uncached prompt tokens
 	Output   float64 `toml:"output"`    // per 1M completion tokens
 	Currency string  `toml:"currency"`
+	// SourceURL and Checked say where a price was read and on what UTC date. They
+	// describe the price and take no part in quoting it.
+	SourceURL string `toml:"source_url"`
+	Checked   string `toml:"checked"`
 }
 
 // Cost estimates the spend for a usage record. Compatibility adapter only —

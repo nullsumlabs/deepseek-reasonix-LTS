@@ -13,6 +13,7 @@ import (
 	"reasonix/internal/ext/plugin"
 	"reasonix/internal/ext/skill"
 	"reasonix/internal/model/billing"
+	"reasonix/internal/platform/gitrepos"
 	"reasonix/internal/runtime/agent"
 	"reasonix/internal/runtime/goaleval"
 	"reasonix/internal/runtime/guardian"
@@ -49,6 +50,8 @@ type controllerDeps struct {
 	committer CommitDrafter
 	// commitMu serialises commits so two confirmations cannot interleave.
 	commitMu sync.Mutex
+	// repos keeps the workspace's repositories until its structure changes.
+	repos gitrepos.Finder
 	// goalUsageTee accounts billable usage events into the active goal turn's
 	// observational token total. It wraps the public sink when the caller didn't provide one.
 	goalUsageTee *goalUsageTee
@@ -68,6 +71,7 @@ type controllerDeps struct {
 	modelRef            string
 	effort              string
 	providerFingerprint string
+	effortSel           effortSelection    // set by an in-place depth change; see effort_in_place.go
 	modelModes          []config.ModelMode // what SetModelMode accepts; see model_modes.go
 	modelFace           *ModelFace         // what the build resolved for the session's model; see model_face.go
 	sessionDir          string
@@ -77,6 +81,7 @@ type controllerDeps struct {
 	skills              skillSet
 	rules               rulesSet
 	date                dateAnchor
+	scratch             scratchAnchor
 	skillRunner         skill.SubagentRunner
 	side                sideSet // see side_session.go
 	readOnlySkillRunner skill.SubagentRunner
@@ -85,10 +90,9 @@ type controllerDeps struct {
 	// memory owns the loaded memory snapshot, the pending turn-tail notes queue,
 	// and write serialization behind its own locks, off c.mu — so a memory-panel
 	// save never stalls an approval or status poll. See memory.go.
-	memory                 memoryManager
-	cleanup                func()
-	display                displayPrefs // what this session shows; see display_prefs.go
-	disableColdResumePrune bool         // legacy; rewrite elision removed, still gates cold notice
+	memory  memoryManager
+	cleanup func()
+	display displayPrefs // what this session shows; see display_prefs.go
 
 	shell               sandbox.Shell                    // interpreter for user-invoked "!" commands; zero = auto
 	onRemember          func(rule string) RememberResult // set via Options; invoked when user picks "always allow"
@@ -98,6 +102,7 @@ type controllerDeps struct {
 	// when the provider declares none). Captured at build so a model/key switch —
 	// which rebuilds the controller — refreshes it.
 	balance *billing.Cache
+	tariff  TariffSource
 
 	feedback FeedbackOptions
 
@@ -124,6 +129,9 @@ type controllerDeps struct {
 	// and its persistence, behind its own mutex so a per-turn goal save never
 	// stalls an approval or status poll on c.mu. See goal.go.
 	goals goalMachine
+	// goalBlock is the model's copy of the active-goal standing block, which a
+	// stopped goal must retire under the same tag. See goal_projection.go.
+	goalBlock projectionDebt
 
 	// dispatch is the state behind the cross-project dispatch tool; see peer_dispatch.go.
 	dispatch dispatchState
@@ -152,56 +160,57 @@ type controllerDeps struct {
 // newControllerDeps binds everything assembly settled on, once.
 func newControllerDeps(opts Options, sink event.Sink, usageTee *goalUsageTee, runtimeOwner *extension.RuntimeOwner, pluginCtx context.Context) controllerDeps {
 	return controllerDeps{
-		taskBudget:             opts.TaskBudget,
-		goalTokenBudget:        opts.GoalTokenBudget,
-		goals:                  goalMachine{tokenBudget: opts.GoalTokenBudget},
-		runner:                 opts.Runner,
-		executor:               opts.Executor,
-		guardianSess:           opts.Guardian,
-		evaluator:              opts.GoalEvaluator,
-		refiner:                opts.PromptRefiner,
-		committer:              opts.CommitMessenger,
-		goalUsageTee:           usageTee,
-		sink:                   sink,
-		policy:                 opts.Policy,
-		observe:                cloneObserveRun(opts.Observe),
-		subagentGate:           opts.SubagentGate,
-		label:                  opts.Label,
-		modelRef:               opts.ModelRef,
-		effort:                 opts.Effort,
-		providerFingerprint:    opts.ProviderFingerprint,
-		modelModes:             opts.ModelModes,
-		modelFace:              faceOfEntry(opts.ModelEntry),
-		sessionDir:             opts.SessionDir,
-		date:                   newDateAnchor(opts.Clock),
-		skills:                 newSkillSet(opts.Skills, opts.AllSkills, opts.SkillStore, opts.AllSkillStore, opts.DisableImplicitSkillInvocation, opts.WorkspaceRoot),
-		skillRunner:            opts.SkillRunner,
-		side:                   sideSet{factory: opts.SideFactory},
-		readOnlySkillRunner:    opts.ReadOnlySkillRunner,
-		skillProfile:           opts.SkillProfile,
-		hooks:                  opts.Hooks,
-		memory:                 newMemoryManager(opts.Memory),
-		cleanup:                opts.Cleanup,
-		display:                displayPrefsFrom(opts),
-		disableColdResumePrune: opts.DisableColdResumePrune,
-		shell:                  opts.Shell,
-		onRemember:             opts.OnRemember,
-		sessionRecoveryMeta:    opts.SessionRecoveryMeta,
-		balance:                opts.Balance,
-		feedback:               opts.Feedback,
-		jobs:                   opts.Jobs,
-		subagents:              opts.Subagents,
-		taskStore:              opts.TaskStore,
-		workspaceLease:         opts.WorkspaceLease,
-		mcp:                    newMcpManager(opts.Host, opts.Registry, pluginCtx, opts.MCPDefaultCallTimeout, hostFactNotice(opts.Executor)),
-		mcpConfigureSpec:       opts.MCPConfigureSpec,
-		capabilityRuntime:      opts.CapabilityRuntime,
-		ablation:               opts.Ablation,
-		workspaceRoot:          opts.WorkspaceRoot,
-		repo:                   repoSlot{repo: opts.WorkspaceRepo},
-		posture:                opts.Posture,
-		runtimeOwner:           runtimeOwner,
-		approval:               newApprovalManager(opts.Policy, ToolApprovalAsk, opts.ApprovalTimeout, opts.OnRemember != nil),
+		taskBudget:          opts.TaskBudget,
+		goalTokenBudget:     opts.GoalTokenBudget,
+		goals:               goalMachine{tokenBudget: opts.GoalTokenBudget},
+		runner:              opts.Runner,
+		executor:            opts.Executor,
+		guardianSess:        opts.Guardian,
+		evaluator:           opts.GoalEvaluator,
+		refiner:             opts.PromptRefiner,
+		committer:           opts.CommitMessenger,
+		goalUsageTee:        usageTee,
+		sink:                sink,
+		policy:              opts.Policy,
+		observe:             cloneObserveRun(opts.Observe),
+		subagentGate:        opts.SubagentGate,
+		label:               opts.Label,
+		modelRef:            opts.ModelRef,
+		effort:              opts.Effort,
+		providerFingerprint: opts.ProviderFingerprint,
+		modelModes:          opts.ModelModes,
+		modelFace:           faceOfEntry(opts.ModelEntry),
+		sessionDir:          opts.SessionDir,
+		date:                newDateAnchor(opts.Clock),
+		scratch:             scratchAnchor{temp: opts.SessionTemp},
+		skills:              newSkillSet(opts.Skills, opts.AllSkills, opts.SkillStore, opts.AllSkillStore, opts.DisableImplicitSkillInvocation, opts.WorkspaceRoot),
+		skillRunner:         opts.SkillRunner,
+		side:                sideSet{factory: opts.SideFactory},
+		readOnlySkillRunner: opts.ReadOnlySkillRunner,
+		skillProfile:        opts.SkillProfile,
+		hooks:               opts.Hooks,
+		memory:              newMemoryManager(opts.Memory),
+		cleanup:             opts.Cleanup,
+		display:             displayPrefsFrom(opts),
+		shell:               opts.Shell,
+		onRemember:          opts.OnRemember,
+		sessionRecoveryMeta: opts.SessionRecoveryMeta,
+		balance:             opts.Balance,
+		tariff:              opts.Tariff,
+		feedback:            opts.Feedback,
+		jobs:                opts.Jobs,
+		subagents:           opts.Subagents,
+		taskStore:           opts.TaskStore,
+		workspaceLease:      opts.WorkspaceLease,
+		mcp:                 newMcpManager(opts.Host, opts.Registry, pluginCtx, opts.MCPDefaultCallTimeout, hostFactNotice(opts.Executor)),
+		mcpConfigureSpec:    opts.MCPConfigureSpec,
+		capabilityRuntime:   opts.CapabilityRuntime,
+		ablation:            opts.Ablation,
+		workspaceRoot:       opts.WorkspaceRoot,
+		repo:                repoSlot{repo: opts.WorkspaceRepo},
+		posture:             opts.Posture,
+		runtimeOwner:        runtimeOwner,
+		approval:            newApprovalManager(opts.Policy, ToolApprovalAsk, opts.ApprovalTimeout, opts.OnRemember != nil),
 	}
 }
 

@@ -11,6 +11,7 @@ import { refresh } from "./viewport";
 beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();
+  localStorage.setItem("rx-nav-rail", "on");
   localStorage.setItem(STORAGE, "zh");
   boot();
   vi.spyOn(document.body, "clientWidth", "get").mockReturnValue(1440);
@@ -38,10 +39,16 @@ async function mount(empty = false) {
 }
 const focused = () => document.querySelector<HTMLElement>(".pane[data-active]")!;
 const filesShown = (pane = focused()) => pane.querySelector(".workbench-body")!.hasAttribute("data-files");
-async function palette(query: string) {
+// A typed query ranks a settings match above an action, so Enter would take
+// whichever setting mentions the word; the action is picked by its identity.
+async function palette(query: string, action = "files") {
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   await userEvent.type(await screen.findByRole("textbox", { name: "搜索会话或操作" }), query);
-  await userEvent.keyboard("{Enter}");
+  await userEvent.click(await waitFor(() => {
+    const hit = document.querySelector<HTMLElement>(`.palette-hit[data-target="c:${action}"]`);
+    expect(hit).toBeTruthy();
+    return hit!;
+  }));
 }
 
 it.each(["rail", "sidebar", "palette"])("opens only the focused pane's files from %s and handles repeated navigation", async (entry) => {
@@ -49,8 +56,9 @@ it.each(["rail", "sidebar", "palette"])("opens only the focused pane's files fro
   const { ports } = await mount();
   const openFiles = async () => {
     if (entry === "palette") return palette("文件");
+    if (entry === "sidebar") await userEvent.click(screen.getByRole("button", { name: "侧栏入口" }));
     const scope = document.querySelector<HTMLElement>(entry === "rail" ? ".nav" : ".studio-quicknav")!;
-    await userEvent.click(within(scope).getByRole("button", { name: "文件" }));
+    await userEvent.click(within(scope).getByRole(entry === "rail" ? "button" : "menuitem", { name: "文件" }));
   };
   await openFiles();
   await waitFor(() => expect(filesShown()).toBe(true));
@@ -60,6 +68,8 @@ it.each(["rail", "sidebar", "palette"])("opens only the focused pane's files fro
   expect(filesShown(background)).toBe(false);
   expect(focused().querySelectorAll(".workbench-tab")).toHaveLength(0);
   await userEvent.click(within(focused()).getByRole("button", { name: "README.md" }));
+  expect(filesShown()).toBe(true);
+  await openFiles();
   expect(filesShown()).toBe(false);
   await openFiles();
   expect(filesShown()).toBe(true);
@@ -70,7 +80,7 @@ it.each(["rail", "sidebar", "palette"])("opens only the focused pane's files fro
 
 it("leaves Storage in settings and dismisses settings when Files is chosen", async () => {
   await mount();
-  await palette("storage");
+  await palette("storage", "storage");
   await waitFor(() => expect(document.querySelector(".app")!.hasAttribute("data-prefs")).toBe(true));
   await waitFor(() => expect(document.querySelector("#set-storage")).toBeTruthy());
   await palette("文件");
@@ -84,7 +94,7 @@ it("closes the phone-width sidebar drawer after choosing files", async () => {
   await mount();
   fireEvent.click(document.querySelector(".studio-menu")!);
   expect(document.querySelector(".app")!.getAttribute("data-rail")).toBe("on");
-  fireEvent.click(document.querySelector(".studio-quicknav button")!);
+  fireEvent.click(document.querySelector('.studio-quicknav [data-action="files.open"]')!);
   await waitFor(() => expect(filesShown()).toBe(true));
   expect(document.querySelector(".app")!.getAttribute("data-rail")).toBe("off");
 });
@@ -103,14 +113,15 @@ it("does not replay a Files request into a newly focused session", async () => {
   await palette("文件");
   await userEvent.click(within(focused()).getByRole("button", { name: "README.md" }));
   const previous = focused();
+  const kept = filesShown(previous);
   fireEvent.click(document.querySelector('.ptab[data-pane="r1"]')!);
   expect(focused()).not.toBe(previous);
   expect(filesShown()).toBe(false);
   await palette("文件");
   expect(filesShown()).toBe(true);
-  expect(filesShown(previous)).toBe(false);
+  expect(filesShown(previous)).toBe(kept);
   fireEvent.click(document.querySelector('.ptab[data-pane="r2"]')!);
-  expect(filesShown()).toBe(false);
+  expect(filesShown()).toBe(kept);
 });
 
 const railFiles = () => within(document.querySelector<HTMLElement>(".nav")!).getByRole("button", { name: "文件" });

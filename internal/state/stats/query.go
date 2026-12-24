@@ -2,6 +2,7 @@ package stats
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"reasonix/internal/contract/pricing"
 	"sort"
@@ -21,7 +22,24 @@ type DailyTokens struct {
 	Turns      int              `json:"turns"`          // completed turns
 	CacheHit   int64            `json:"cacheHit"`       // cached input tokens that day
 	CacheMiss  int64            `json:"cacheMiss"`      // uncached input tokens that day
-	Cost       []pricing.Money  `json:"cost,omitempty"` // one entry per billing currency
+	Cost       []pricing.Money  `json:"cost,omitempty"` // billed, one entry per billing currency
+	// EstimateCost is what a plan's API-priced estimates add up to; it never
+	// shares a figure with Cost.
+	EstimateCost []pricing.Money `json:"estimateCost,omitempty"`
+}
+
+// HourlyTokens is one hour's usage in a single-day range. Hour is "09:00".
+type HourlyTokens struct {
+	Hour         string           `json:"hour"`
+	Total        int              `json:"total"`
+	ByModel      map[string]int64 `json:"byModel"`
+	ByProvider   map[string]int64 `json:"byProvider"`
+	Requests     int              `json:"requests"`
+	Turns        int              `json:"turns"`
+	CacheHit     int64            `json:"cacheHit"`
+	CacheMiss    int64            `json:"cacheMiss"`
+	Cost         []pricing.Money  `json:"cost,omitempty"`
+	EstimateCost []pricing.Money  `json:"estimateCost,omitempty"`
 }
 
 // ModelUsage is one model's aggregate within the range.
@@ -55,14 +73,29 @@ type RangeStats struct {
 	// Cost is one entry per billing currency: summing two would have to invent
 	// an exchange rate, and the rate a turn was billed at is not today's.
 	Cost []pricing.Money `json:"cost,omitempty"`
+	// EstimateCost is the API-priced estimate of what subscription-equivalent
+	// connections used, one entry per currency. It is not money paid and is kept
+	// out of Cost, so a plan's estimate never reads as a charge.
+	EstimateCost []pricing.Money `json:"estimateCost,omitempty"`
 	// CostEstimated marks a total that folded in at least one quote priced from
 	// a fallback rate card. A surface labelling the sum "paid" has to say so.
-	CostEstimated bool   `json:"costEstimated,omitempty"`
-	ActiveDays    int    `json:"active_days"`
-	TopModel      string `json:"top_model"`
-	TopProvider   string `json:"top_provider"`
+	CostEstimated bool `json:"costEstimated,omitempty"`
+	// CostIncomplete marks a total that counted usage for at least one call
+	// whose money is unknown. Cost is then a floor, not the whole bill.
+	CostIncomplete bool `json:"costIncomplete,omitempty"`
+	// UnpricedCalls is how many of the counted calls are under that floor.
+	UnpricedCalls int `json:"unpricedCalls,omitempty"`
+	// IncompleteReasons names why those calls were unpriced, sorted and
+	// deduplicated; a row with no recorded reason still counts above.
+	IncompleteReasons []string `json:"incompleteReasons,omitempty"`
+	ActiveDays        int      `json:"active_days"`
+	TopModel          string   `json:"top_model"`
+	TopProvider       string   `json:"top_provider"`
 	// Series
-	Daily     []DailyTokens   `json:"daily"`
+	Daily []DailyTokens `json:"daily"`
+	// Hourly is filled only when the range is one calendar day; the day
+	// rollup cannot resolve an hour.
+	Hourly    []HourlyTokens  `json:"hourly,omitempty"`
 	Models    []ModelUsage    `json:"models"`
 	Providers []ProviderUsage `json:"providers"`
 }
@@ -82,6 +115,11 @@ type SourceFilter struct {
 // yield zero entries. When SourceFilter.Source is set, only records whose
 // Source matches are counted.
 func (w *Writer) Query(f SourceFilter) (RangeStats, error) {
+	// The catalog rolls up by day, so a single-day question has to read the
+	// authoritative records for its hour buckets.
+	if f.From.Format(dayLayout) == f.To.Format(dayLayout) {
+		return w.querySingleDay(f)
+	}
 	var manager *usageManager
 	if w != nil {
 		manager = w.usage
@@ -93,10 +131,8 @@ func (w *Writer) Query(f SourceFilter) (RangeStats, error) {
 		if catalog := manager.catalog.Load(); catalog != nil {
 			days := daysInRange(f.From, f.To)
 			if catalog.Ready(context.Background(), w.dir, days) {
-				rows, err := catalog.Query(context.Background(), f.From.Format(dayLayout), f.To.Format(dayLayout), f.Source,
-					usagecatalog.CostView(f.Currency))
-				if err == nil {
-					return rangeStatsFromRollups(f, days, rows), nil
+				if out, ok := rangeStatsFromCatalog(f, days, catalog); ok {
+					return out, nil
 				}
 			}
 			catalog.RequestReconcileDir(w.dir)
@@ -106,30 +142,58 @@ func (w *Writer) Query(f SourceFilter) (RangeStats, error) {
 	return w.queryJSONL(f)
 }
 
-func (w *Writer) queryJSONL(f SourceFilter) (RangeStats, error) {
-	out := RangeStats{
+// rangeStatsFromCatalog reads a ready projection, then the unpriced facts the
+// rollups do not carry. Both come from the same stored rows, so this answers
+// what the exact read answers.
+func rangeStatsFromCatalog(f SourceFilter, days []string, catalog *usagecatalog.Catalog) (RangeStats, bool) {
+	ctx := context.Background()
+	from, to := f.From.Format(dayLayout), f.To.Format(dayLayout)
+	rows, err := catalog.Query(ctx, from, to, f.Source, usagecatalog.CostView(f.Currency))
+	if err != nil {
+		return RangeStats{}, false
+	}
+	calls, reasons, err := catalog.UnpricedInRange(ctx, from, to, f.Source)
+	if err != nil {
+		return RangeStats{}, false
+	}
+	out := rangeStatsFromRollups(f, days, rows)
+	out.UnpricedCalls, out.IncompleteReasons = calls, reasons
+	return out, true
+}
+
+func emptyRange(f SourceFilter) RangeStats {
+	return RangeStats{
 		From:      f.From.Format(dayLayout),
 		To:        f.To.Format(dayLayout),
 		Daily:     []DailyTokens{},
 		Models:    []ModelUsage{},
 		Providers: []ProviderUsage{},
 	}
+}
+
+func (w *Writer) queryJSONL(f SourceFilter) (RangeStats, error) {
 	if w == nil || w.dir == "" {
-		return out, nil
+		return emptyRange(f), nil
 	}
-	view := usagecatalog.CostView(f.Currency)
 	days := daysInRange(f.From, f.To)
 	recordsByDay, err := readDailyRange(w.dir, days)
 	if err != nil {
-		return out, err
+		return emptyRange(f), err
 	}
+	return aggregateDays(recordsByDay, days, f), nil
+}
+
+func aggregateDays(recordsByDay map[string][]record, days []string, f SourceFilter) RangeStats {
+	out := emptyRange(f)
+	view := usagecatalog.CostView(f.Currency)
 	modelTotals := map[string]int64{}
 	providerTotals := map[string]int64{}
-	totalCost := map[string]pricing.Amount{}
+	totalCost := newCostBooks()
+	unpricedReasons := map[string]bool{}
 	active := map[string]bool{} // day -> active
 	for _, day := range days {
 		recs := recordsByDay[day]
-		dayCost := map[string]pricing.Amount{}
+		dayCost := newCostBooks()
 		dayTotals := map[string]int64{}
 		dayTurns := 0
 		dayRequests := 0
@@ -176,9 +240,17 @@ func (w *Writer) queryJSONL(f SourceFilter) (RangeStats, error) {
 				dayTotals[model] += t
 			}
 			if currency, amount := usageEntry(day, rec).CostIn(view); currency != "" {
-				dayCost[currency] += pricing.Amount(amount)
-				totalCost[currency] += pricing.Amount(amount)
-				out.CostEstimated = out.CostEstimated || rec.CostEstimated
+				mode := usagecatalog.CostMode(rec.BillingMode)
+				dayCost.add(mode, currency, pricing.Amount(amount))
+				totalCost.add(mode, currency, pricing.Amount(amount))
+				out.CostEstimated = out.CostEstimated || (mode == "" && rec.CostEstimated)
+			}
+			if reason, unpriced := usagecatalog.UnpricedReason(rec.CostComplete, rec.Total, rec.CostAmount, rec.IncompleteReason); unpriced {
+				out.CostIncomplete = true
+				out.UnpricedCalls++
+				if reason != "" {
+					unpricedReasons[reason] = true
+				}
 			}
 			dayActive = dayActive || rec.Total > 0 || requests > 0
 		}
@@ -201,7 +273,8 @@ func (w *Writer) queryJSONL(f SourceFilter) (RangeStats, error) {
 			dayRequests, dayTurns, dayCacheHit, dayCacheMiss))
 	}
 	out.ActiveDays = len(active)
-	out.Cost = moneySorted(totalCost)
+	out.IncompleteReasons = sortedReasons(unpricedReasons)
+	out.Cost, out.EstimateCost = moneySorted(totalCost.billed), moneySorted(totalCost.estimate)
 	out.Models = modelsSorted(modelTotals)
 	out.Providers = providersSorted(providerTotals)
 	if len(out.Models) > 0 {
@@ -219,7 +292,72 @@ func (w *Writer) queryJSONL(f SourceFilter) (RangeStats, error) {
 		}
 	}
 	sort.SliceStable(out.Daily, func(i, j int) bool { return out.Daily[i].Day < out.Daily[j].Day })
+	return out
+}
+
+// querySingleDay adds the hour buckets a day rollup cannot answer. One day's
+// file is small enough to read whole rather than widen the catalog schema.
+func (w *Writer) querySingleDay(f SourceFilter) (RangeStats, error) {
+	if w == nil || w.dir == "" {
+		return emptyRange(f), nil
+	}
+	day := f.From.Format(dayLayout)
+	recs, err := readDaily(w.dir, day)
+	if err != nil {
+		return emptyRange(f), err
+	}
+	out := aggregateDays(map[string][]record{day: recs}, []string{day}, f)
+	out.Hourly = hourlyBuckets(day, recs, f)
 	return out, nil
+}
+
+func hourlyBuckets(day string, recs []record, f SourceFilter) []HourlyTokens {
+	view := usagecatalog.CostView(f.Currency)
+	buckets := make([]HourlyTokens, 24)
+	costs := make([]costBooks, 24)
+	for h := range buckets {
+		buckets[h] = HourlyTokens{
+			Hour:       fmt.Sprintf("%02d:00", h),
+			ByModel:    map[string]int64{},
+			ByProvider: map[string]int64{},
+		}
+		costs[h] = newCostBooks()
+	}
+	for _, rec := range recs {
+		if !matchesSource(rec.Source, f.Source) {
+			continue
+		}
+		hour := rec.Timestamp.Hour()
+		bucket := &buckets[hour]
+		if rec.Turn {
+			bucket.Turns++
+			continue
+		}
+		requests := rec.Requests
+		if rec.Total > 0 && requests <= 0 {
+			requests = 1
+		}
+		t := int64(rec.Total)
+		bucket.Total += rec.Total
+		bucket.Requests += requests
+		bucket.CacheHit += int64(rec.CacheHit)
+		bucket.CacheMiss += int64(rec.CacheMiss)
+		if rec.Total > 0 {
+			model := rec.ModelRef
+			if model == "" {
+				model = "(unknown)"
+			}
+			bucket.ByModel[model] += t
+			bucket.ByProvider[providerOf(model)] += t
+		}
+		if currency, amount := usageEntry(day, rec).CostIn(view); currency != "" {
+			costs[hour].add(usagecatalog.CostMode(rec.BillingMode), currency, pricing.Amount(amount))
+		}
+	}
+	for h := range buckets {
+		buckets[h].Cost, buckets[h].EstimateCost = moneySorted(costs[h].billed), moneySorted(costs[h].estimate)
+	}
+	return buckets
 }
 
 func rangeStatsFromRollups(f SourceFilter, days []string, rows []usagecatalog.Rollup) RangeStats {
@@ -230,10 +368,10 @@ func rangeStatsFromRollups(f SourceFilter, days []string, rows []usagecatalog.Ro
 	}
 	modelTotals := map[string]int64{}
 	providerTotals := map[string]int64{}
-	totalCost := map[string]pricing.Amount{}
+	totalCost := newCostBooks()
 	active := map[string]bool{}
 	for _, day := range days {
-		dayCost := map[string]pricing.Amount{}
+		dayCost := newCostBooks()
 		dayModels := map[string]int64{}
 		dayProviders := map[string]int64{}
 		dayRequests, dayTurns := int64(0), int64(0)
@@ -264,12 +402,18 @@ func rangeStatsFromRollups(f SourceFilter, days []string, rows []usagecatalog.Ro
 			}
 			for _, entry := range row.Costs {
 				currency := pricing.NormalizeCurrency(entry.Currency)
-				if currency == "" || entry.Amount == 0 {
+				if currency == "" {
 					continue
 				}
-				dayCost[currency] += pricing.Amount(entry.Amount)
-				totalCost[currency] += pricing.Amount(entry.Amount)
-				out.CostEstimated = out.CostEstimated || entry.Estimated
+				// A currency with a zero amount is a priced free quote: the
+				// exact JSONL read reports {currency 0}, and so does this one,
+				// including its estimate flag.
+				dayCost.add(entry.Mode, currency, pricing.Amount(entry.Amount))
+				totalCost.add(entry.Mode, currency, pricing.Amount(entry.Amount))
+				out.CostEstimated = out.CostEstimated || (entry.Mode == "" && entry.Estimated)
+			}
+			if row.CostIncomplete > 0 {
+				out.CostIncomplete = true
 			}
 			if row.Total > 0 || row.Requests > 0 {
 				active[day] = true
@@ -277,10 +421,10 @@ func rangeStatsFromRollups(f SourceFilter, days []string, rows []usagecatalog.Ro
 		}
 		out.Daily = append(out.Daily, DailyTokens{Day: day, Total: int(sum(dayModels)), ByModel: dayModels, ByProvider: dayProviders,
 			Requests: int(dayRequests), Turns: int(dayTurns), CacheHit: dayCacheHit, CacheMiss: dayCacheMiss,
-			Cost: moneySorted(dayCost)})
+			Cost: moneySorted(dayCost.billed), EstimateCost: moneySorted(dayCost.estimate)})
 	}
 	out.ActiveDays = len(active)
-	out.Cost = moneySorted(totalCost)
+	out.Cost, out.EstimateCost = moneySorted(totalCost.billed), moneySorted(totalCost.estimate)
 	out.Models = modelsSorted(modelTotals)
 	out.Providers = providersSorted(providerTotals)
 	if len(out.Models) > 0 {
@@ -301,14 +445,29 @@ func rangeStatsFromRollups(f SourceFilter, days []string, rows []usagecatalog.Ro
 }
 
 // dailyRow assembles one day of the trend series.
-func dailyRow(day string, byModel, byProvider map[string]int64, cost map[string]pricing.Amount,
+func dailyRow(day string, byModel, byProvider map[string]int64, cost costBooks,
 	requests, turns int, cacheHit, cacheMiss int64,
 ) DailyTokens {
 	return DailyTokens{
 		Day: day, Total: int(sum(byModel)), ByModel: byModel, ByProvider: byProvider,
 		Requests: requests, Turns: turns, CacheHit: cacheHit, CacheMiss: cacheMiss,
-		Cost: moneySorted(cost),
+		Cost: moneySorted(cost.billed), EstimateCost: moneySorted(cost.estimate),
 	}
+}
+
+// costBooks tallies cost per currency, billed and estimated apart.
+type costBooks struct{ billed, estimate map[string]pricing.Amount }
+
+func newCostBooks() costBooks {
+	return costBooks{billed: map[string]pricing.Amount{}, estimate: map[string]pricing.Amount{}}
+}
+
+func (b costBooks) add(mode, currency string, amount pricing.Amount) {
+	if mode == usagecatalog.ModeEstimate {
+		b.estimate[currency] += amount
+		return
+	}
+	b.billed[currency] += amount
 }
 
 // moneySorted renders the tally in a stable currency order so a repeated query
@@ -322,6 +481,20 @@ func moneySorted(tally map[string]pricing.Amount) []pricing.Money {
 		out = append(out, pricing.MoneyOf(amount, currency))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Currency < out[j].Currency })
+	return out
+}
+
+// sortedReasons renders the distinct reasons in a stable order so a repeated
+// query returns the same JSON. No unnamed reason enters the list.
+func sortedReasons(seen map[string]bool) []string {
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for reason := range seen {
+		out = append(out, reason)
+	}
+	sort.Strings(out)
 	return out
 }
 

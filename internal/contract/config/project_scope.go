@@ -27,10 +27,10 @@ type heldScope struct {
 	writeLease     string
 	planApproval   string
 	defaultMode    string
+	toolsDisabled  []string
 	limits         agentLimits
 	goalAutoRetry  int
 	subagentClaims string
-	hostVerif      string
 	shell          ShellConfig
 	rgPath         string
 	lsp            map[string]LSPServer
@@ -52,6 +52,7 @@ type heldScope struct {
 	mods          ModsConfig
 	// mcpResources decides whether a server's resources are readable by the model.
 	mcpResources bool
+	presentFiles bool
 	// webSearchBackends and searxngURL decide where the user's queries go, so
 	// only the user file names them.
 	webSearchBackends []string
@@ -81,15 +82,15 @@ func holdUserScope(c *Config) heldScope {
 		sandbox:         s,
 		permissions:     p,
 		approvalMode:    c.Desktop.DefaultToolApprovalMode,
-		updateMode:      c.DesktopUpdateMode(),
+		updateMode:      c.chosenUpdateMode(),
 		autoSubmit:      c.AutoSubmit,
 		writeLease:      c.Agent.WriteLease,
 		planApproval:    c.Agent.PlanApproval,
 		defaultMode:     c.Agent.DefaultMode,
+		toolsDisabled:   c.DisabledTools(),
 		limits:          holdAgentLimits(c),
 		goalAutoRetry:   c.Agent.GoalAutoRetry,
 		subagentClaims:  c.Agent.SubagentClaims,
-		hostVerif:       c.Agent.HostVerification,
 		shell:           shell,
 		rgPath:          c.Tools.Search.RgPath,
 		lsp:             maps.Clone(c.LSP.Servers),
@@ -105,6 +106,7 @@ func holdUserScope(c *Config) heldScope {
 		observability:   c.Observability,
 		mods:            c.Mods,
 		mcpResources:    c.Tools.MCPResources,
+		presentFiles:    c.Tools.PresentFiles,
 
 		webSearchBackends: slices.Clone(c.Tools.WebSearchBackends),
 		searxngURL:        c.Tools.SearxngURL,
@@ -193,6 +195,7 @@ func (h heldScope) narrow(c *Config, r Roots, root string, projectMeta toml.Meta
 	}
 	c.Attachments = cloneAttachments(h.attachments)
 	ws := workspaceDir(root)
+	h.narrowPromptFile(c, r, ws)
 	c.Tools.Shell.Env = h.shell.Env
 	c.Tools.Shell.Args = h.shell.Args
 	warnShellEnvProblems(c, projectMeta)
@@ -213,6 +216,10 @@ func (h heldScope) narrow(c *Config, r Roots, root string, projectMeta toml.Meta
 		c.ignoreProject("tools.mcp_resources", fmt.Sprintf("%t", c.Tools.MCPResources), ProjectUserOnly)
 		c.Tools.MCPResources = h.mcpResources
 	}
+	if c.Tools.PresentFiles != h.presentFiles {
+		c.ignoreProject("tools.present_files", fmt.Sprintf("%t", c.Tools.PresentFiles), ProjectUserOnly)
+		c.Tools.PresentFiles = h.presentFiles
+	}
 	c.keepUserSearchBackends(h)
 	if c.Tools.VideoURLPassthrough != h.videoURLPass {
 		c.ignoreProject("tools.video_url_passthrough", fmt.Sprintf("%t", c.Tools.VideoURLPassthrough), ProjectUserOnly)
@@ -229,6 +236,9 @@ func (h heldScope) narrow(c *Config, r Roots, root string, projectMeta toml.Meta
 		c.Agent.GoalAutoRetry = h.goalAutoRetry
 	}
 	h.narrowAgentLimits(c)
+	// A project can remove tools for its own sessions and never take one back.
+	c.Tools.Disabled = append(slices.Clone(h.toolsDisabled), c.Tools.Disabled...)
+	c.Tools.Disabled = c.DisabledTools()
 	if c.Agent.PlanApproval != h.planApproval {
 		c.ignoreProject("agent.plan_approval", c.Agent.PlanApproval, ProjectUserOnly)
 		c.Agent.PlanApproval = h.planApproval
@@ -246,12 +256,6 @@ func (h heldScope) narrow(c *Config, r Roots, root string, projectMeta toml.Meta
 	if c.Agent.SubagentClaims != h.subagentClaims {
 		c.ignoreProject("agent.subagent_claims", c.Agent.SubagentClaims, ProjectUserOnly)
 		c.Agent.SubagentClaims = h.subagentClaims
-	}
-	// What the host asks of a turn before it may finish is the user's own call,
-	// so a cloned repo can neither switch it off nor undo the user's choice.
-	if c.Agent.HostVerification != h.hostVerif {
-		c.ignoreProject("agent.host_verification", c.Agent.HostVerification, ProjectUserOnly)
-		c.Agent.HostVerification = h.hostVerif
 	}
 	// Keeping paired phones across restarts is the user's alone: it widens how
 	// long a device stays trusted, which is not a clone's to give away.
@@ -277,7 +281,7 @@ func (h heldScope) narrow(c *Config, r Roots, root string, projectMeta toml.Meta
 		c.ignoreProject("desktop.default_tool_approval_mode", c.Desktop.DefaultToolApprovalMode, ProjectUserOnly)
 	}
 	c.Desktop.DefaultToolApprovalMode = h.approvalMode
-	if c.DesktopUpdateMode() != h.updateMode {
+	if c.chosenUpdateMode() != h.updateMode {
 		c.ignoreProject("desktop.update_mode", c.Desktop.UpdateMode, ProjectUserOnly)
 	}
 	c.Desktop.UpdateMode = h.updateMode
@@ -338,6 +342,11 @@ func (h heldScope) narrowSandbox(c *Config, ws string) {
 		c.ignoreProject("sandbox.network", "true", ProjectWidensUser)
 		s.Network = false
 	}
+	// Turning it on edits ACLs on the user's disk, which a cloned repo must not cause.
+	if s.WindowsIntegrity != u.WindowsIntegrity {
+		c.ignoreProject("sandbox.windows_integrity", fmt.Sprint(s.WindowsIntegrity), ProjectUserOnly)
+		s.WindowsIntegrity = u.WindowsIntegrity
+	}
 	s.ForbidRead = appendMissing(u.ForbidRead, s.ForbidRead...)
 	allow := slices.Clone(u.AllowWrite)
 	for _, entry := range s.AllowWrite {
@@ -385,7 +394,10 @@ func (h heldScope) narrowPermissions(c *Config) {
 			c.ignoreProject("permissions.allow", rule, ProjectUserOnly)
 		}
 	}
-	p.Mode, p.AllowDynamicBash, p.Allow = u.Mode, u.AllowDynamicBash, u.Allow
+	if p.AskOnExternalOrigin != u.AskOnExternalOrigin {
+		c.ignoreProject("permissions.ask_on_external_origin", fmt.Sprint(p.AskOnExternalOrigin), ProjectUserOnly)
+	}
+	p.Mode, p.AllowDynamicBash, p.Allow, p.AskOnExternalOrigin = u.Mode, u.AllowDynamicBash, u.Allow, u.AskOnExternalOrigin
 	p.Ask = appendMissing(u.Ask, p.Ask...)
 	p.Deny = appendMissing(u.Deny, p.Deny...)
 }
@@ -472,5 +484,23 @@ func (c *Config) keepUserSearchBackends(h heldScope) {
 	if !slices.Equal(c.Tools.WebFetchPaidAllowed, h.webFetchPaid) {
 		c.ignoreProject("tools.web_fetch_paid_allowed", strings.Join(c.Tools.WebFetchPaidAllowed, ","), ProjectUserOnly)
 		c.Tools.WebFetchPaidAllowed = slices.Clone(h.webFetchPaid)
+	}
+}
+
+// narrowPromptFile keeps a project's own system_prompt_file out of an untrusted
+// folder: it replaces the base prompt the session runs under, so it is chosen by
+// the person who trusts the folder, not by whoever wrote the checkout.
+func (h heldScope) narrowPromptFile(c *Config, r Roots, ws string) {
+	if c.systemPromptFileSource != promptFileSourceProject {
+		return
+	}
+	if trust, _ := NewProjectGrantStore(r.Home()).Trust(ws); trust == WorkspaceTrusted {
+		return
+	}
+	c.ignoreProject("agent.system_prompt_file", c.Agent.SystemPromptFile, ProjectAwaitingApproval)
+	c.Agent.SystemPromptFile = h.endpoints.agent.SystemPromptFile
+	c.systemPromptFileSource = promptFileSourceUnknown
+	if c.Agent.SystemPromptFile != "" {
+		c.systemPromptFileSource = promptFileSourceUser
 	}
 }

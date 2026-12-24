@@ -33,6 +33,7 @@ describe("a read the kernel refuses", () => {
       versions: () => Promise.reject(refusal("internal.failed")),
       pinVersion: () => Promise.resolve(),
       goToVersion: () => Promise.resolve(),
+      cancelVersion: () => Promise.resolve(),
       restartToVersion: () => Promise.resolve(),
       onUpdateProgress: () => () => {},
     };
@@ -47,6 +48,7 @@ describe("a read the kernel refuses", () => {
       versions: () => Promise.reject(refusal("studio.no_install")),
       pinVersion: () => Promise.resolve(),
       goToVersion: () => Promise.resolve(),
+      cancelVersion: () => Promise.resolve(),
       restartToVersion: () => Promise.resolve(),
       onUpdateProgress: () => () => {},
     };
@@ -106,7 +108,7 @@ describe("a write the kernel refuses", () => {
         theme="light" onTheme={() => {}} contrast="" onContrast={() => {}} weight="" onWeight={() => {}}
         look={{} as never} onLook={() => {}} reloadThemes={() => {}}
         onClose={() => {}} onChanged={() => {}} onError={() => {}}
-        account={null} accountUnread="" reloadAccount={() => {}}
+        at="storage" account={null} accountUnread="" reloadAccount={() => {}}
       />,
     );
     await userEvent.click(await screen.findByRole("button", { name: "创建" }));

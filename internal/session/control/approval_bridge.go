@@ -87,7 +87,7 @@ func (f *folderRefusal) explains(tool, subject, policyReason string, args json.R
 }
 
 func (f folderRefusal) reason() string {
-	return fmt.Sprintf("this workspace folder %s %s, so file edits and shell commands in it need approval, and this run has nobody to give it. Nobody declined this call and retrying or rewriting it cannot change that. The person can %s. Do the part that needs no approval, then call conclude_blocked naming the untrusted folder.", strconv.Quote(f.root), UntrustedFolderCause(f.declined), UntrustedFolderRemedy(f.root, f.declined))
+	return fmt.Sprintf("this workspace folder %s %s, so file edits and shell commands in it need approval, and this run has nobody to give it. Nobody declined this call and retrying or rewriting it cannot change that. The person can %s. Do the part that needs no approval, then say in your reply that the untrusted folder blocked the rest.", strconv.Quote(f.root), UntrustedFolderCause(f.declined), UntrustedFolderRemedy(f.root, f.declined))
 }
 
 // ApproveWithReason says which refusal this is: without a reason the gate reports
@@ -104,7 +104,7 @@ func (a denyPermissionApprover) ApproveWithPolicyReason(_ context.Context, tool,
 	if a.folder.explains(tool, subject, policyReason, args) {
 		return false, false, a.folder.reason(), nil
 	}
-	reason := "this session has no interactive approver, so any call that needs approval is refused — nobody declined it, and neither retrying nor rewriting it can change that. If this work is meant to run unattended, it needs a permission mode that does not ask (or an explicit allow rule for this tool). Otherwise do the part that needs no approval and call conclude_blocked naming what was refused."
+	reason := "this session has no interactive approver, so any call that needs approval is refused — nobody declined it, and neither retrying nor rewriting it can change that. If this work is meant to run unattended, it needs a permission mode that does not ask (or an explicit allow rule for this tool). Otherwise do the part that needs no approval and say in your reply what was refused."
 	if why := explicitApprovalReason(tool, subject); why != "" {
 		reason = why + " " + reason
 	}
@@ -144,6 +144,7 @@ const (
 	computerUseApproval      = "computer_use"
 	computerPointerApproval  = "computer_pointer"
 	computerFrontApproval    = "computer_front"
+	originTextApproval       = "origin_text"
 )
 
 // computerActTakesFront is whether operating an application can take the
@@ -156,6 +157,7 @@ var explicitApprovalTexts = map[string]string{
 	browserScriptApproval:    "This browser step runs arbitrary JavaScript with the page's authority. Auto, the site's grant and broad allow rules do not answer it; approve it or use YOLO.",
 	computerPointerApproval:  "This takes the pointer the person is holding — it moves their cursor, clicks with it, and brings the application forward — rather than asking an element to act. Auto, the application's own grant and broad allow rules do not answer it; approve it or use YOLO.",
 	computerUseApproval:      "This reads or operates another application on the computer, with whatever access that application has. Auto and broad allow rules do not answer it; approve it for this application or use YOLO.",
+	originTextApproval:       "This call repeats text that came from outside, such as a web page or a tool result. Auto, YOLO and remembered answers do not answer it; approve this one call or decline.",
 	computerFrontApproval:    "This operates another application on the computer, with whatever access that application has. Windows sends keys only to the window in front, so typing, key presses and pastes bring that application forward first. Auto and broad allow rules do not answer it; approve it for this application or use YOLO.",
 }
 
@@ -164,6 +166,8 @@ var explicitApprovalTexts = map[string]string{
 // renders the prompt asks rather than being told.
 func ExplicitApprovalCode(tool, subject string) string {
 	switch {
+	case tool == permission.OriginConfirmTool:
+		return originTextApproval
 	case strings.EqualFold(tool, "bash") && permission.BashSubjectRequiresExplicitApproval(subject):
 		return dynamicBashApproval
 	case permission.IsBrowserTool(tool) && strings.HasPrefix(subject, permission.BrowserScriptPrefix):

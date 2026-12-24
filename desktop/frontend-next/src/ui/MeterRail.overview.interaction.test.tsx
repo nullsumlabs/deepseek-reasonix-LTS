@@ -30,7 +30,7 @@ function rail(over: { usage?: SessionUsage; quote?: CostQuote; hideAmounts?: boo
   return render(
     <MeterRail
       tps={0} trail={[]} running={false} speed={{ output: 0, modelSeconds: 0, average: 0, firstToken: 0 }}
-      metrics={{ hit: 0, miss: 0 }} ctx={"ctx" in over ? (over.ctx ?? null) : context} mcp={[]} compact={{ phase: "idle" } as never} cost="" wallet={{} as never}
+      metrics={{ hit: 0, miss: 0 }} ctx={"ctx" in over ? (over.ctx ?? null) : context} mcp={[]} compact={{ phase: "idle" } as never} cost={[]} wallet={{} as never}
       hideAmounts={over.hideAmounts ?? false} tasks={[]} jobs={[]} onSettings={vi.fn()} onCancelJob={vi.fn(async () => {})}
       usage={"usage" in over ? over.usage : usage} quote={"quote" in over ? over.quote : quote()}
     />,
@@ -67,27 +67,69 @@ describe("the session overview behind the cache meter", () => {
     const view = within(card());
     expect(view.getByText("自本次打开此会话起；恢复或分叉会重新计数")).toBeTruthy();
     expect(view.getByText("请求").closest("div")!.textContent).toContain("3");
-    expect(view.getByText("请求").closest("div")!.textContent).toContain("返回了用量与价格的模型响应");
+    expect(view.getByText("请求").closest("div")!.textContent).toContain("主代理 2 · 子代理 0");
     expect(view.getByText("Token").closest("div")!.textContent).toContain("8.5k");
-    expect(view.getByText("工作时长").closest("div")!.textContent).toContain("1 分 12 秒");
-    expect(view.getByText("工作时长").closest("div")!.textContent).toContain("含审批与工具等待");
+  });
+
+  it("puts the work time in the footer, with what it adds up on hover", () => {
+    rail();
+    const foot = card().querySelector(".studio-overview-foot")!;
+    expect(foot.textContent).toContain("工作时长 1 分 12 秒");
+    expect(foot.querySelector("span")?.getAttribute("title")).toContain("含审批与工具等待");
   });
 
   it("states the hit rate over what the endpoint split, and says what it left out", () => {
     rail();
     const row = within(card()).getByText("缓存命中").closest("div")!;
-    expect(row.textContent).toContain("77%");
+    expect(row.textContent).toContain("76%");
     expect(row.textContent).toContain("不含服务商未区分的 5k tokens");
+  });
+
+  it("floors the rate, so 99.6% of the split does not read as a perfect 100%", () => {
+    rail({ usage: { ...usage, cacheHit: 9960, cacheMiss: 40, cacheUnknown: 0 } });
+    const row = within(card()).getByText("缓存命中").closest("div")!;
+    expect(row.textContent).toContain("99%");
+    expect(row.textContent).not.toContain("100%");
+    expect(button().textContent).toContain("99%");
+  });
+
+  it("states the hit rate with the cold start left out of hit, miss and unknown alike", () => {
+    rail({ usage: { ...usage, coldStart: { promptTokens: 1000, cacheHit: 800, cacheMiss: 200 } } });
+    const row = within(card()).getByText("扣除冷启动后命中").closest("div")!;
+    expect(row.textContent).toContain("75%");
+    expect(row.textContent).toContain("不含首个主代理请求（冷启动，1k tokens）");
+    expect(within(card()).getByText("缓存命中").closest("div")!.textContent).toContain("76%");
+    expect(button().textContent).toContain("76%");
+  });
+
+  it("owes no warm rate before a cold start is known, or before a request follows it", () => {
+    rail({ usage: { ...usage, coldStart: undefined } });
+    expect(within(card()).getByText("扣除冷启动后命中").closest("div")!.textContent).toContain("—");
+    cleanup();
+    const only = { promptTokens: 3000, cacheHit: 2300, cacheMiss: 700 };
+    rail({ usage: { ...usage, ...only, cacheUnknown: 0, completionTokens: 10, requests: 1, coldStart: only } });
+    expect(within(card()).getByText("扣除冷启动后命中").closest("div")!.textContent).toContain("—");
+  });
+
+  it("states output over input for the same requests", () => {
+    rail();
+    const row = within(card()).getByText("输出比").closest("div")!;
+    expect(row.textContent).toContain("5.6%");
+    expect(row.textContent).toContain("输出 ÷ 输入");
+    cleanup();
+    rail({ usage: { ...usage, promptTokens: 0, completionTokens: 0 } });
+    expect(within(card()).getByText("输出比").closest("div")!.textContent).toContain("—");
   });
 
   it("lists each source with its own cache and cost, and an unpriced one as unknown", () => {
     rail();
-    const rows = [...card().querySelectorAll(".studio-overview-row")].map((r) => r.textContent);
+    const lines = [...card().querySelectorAll(".studio-overview-row")];
+    const rows = lines.map((r) => r.textContent);
     expect(rows[0]).toContain("压缩");
     expect(rows[0]).toContain("—");
     expect(rows[1]).toContain("主代理");
-    expect(rows[1]).toContain("77%");
     expect(rows[1]).toContain("¥3.20");
+    expect(lines[1]!.getAttribute("title")).toContain("76%");
     const price = card().querySelectorAll(".studio-overview-row")[0]!.querySelector("b[title]");
     expect(price?.getAttribute("title")).toBe("价格未知：no_rate");
   });
@@ -119,33 +161,19 @@ describe("the session overview behind the cache meter", () => {
 
   it("agrees with the card about the number it shows on the meter", () => {
     rail();
-    expect(button().textContent).toContain("77%");
+    expect(button().textContent).toContain("76%");
   });
 
-  it("shows the context window in the same card, as the next request's content and not a running total", () => {
+  it("does not repeat the context window, which has a card of its own", () => {
     rail();
-    const section = within(card()).getByRole("region", { name: "上下文窗口" });
-    expect(section.textContent).toContain("42k");
-    expect(section.textContent).toContain("128k");
-    expect(section.textContent).toContain("33%");
-    expect(section.textContent).toContain("下一次请求会带上的内容，是当前值，不是累计");
-    expect(section.querySelectorAll("[data-part]").length).toBe(5);
-  });
-
-  it("states the automatic fold line only when the kernel has one", () => {
-    rail();
-    expect(within(card()).getByRole("region", { name: "上下文窗口" }).textContent).toContain("自动压缩于 96k");
-    cleanup();
-    rail({ ctx: { ...context, compact_at: 0 } });
-    expect(within(card()).getByRole("region", { name: "上下文窗口" }).textContent).not.toContain("自动压缩于");
-  });
-
-  it("keeps the window section when no request was billed, and omits it when the kernel sent none", () => {
-    rail({ usage: { ...usage, requests: 0, sources: [] } });
-    expect(within(card()).getByRole("region", { name: "上下文窗口" })).toBeTruthy();
-    cleanup();
-    rail({ ctx: null });
     expect(within(card()).queryByRole("region", { name: "上下文窗口" })).toBeNull();
+    expect(card().querySelector("[data-part]")).toBeNull();
+  });
+
+  it("draws each source as a bar sized by what it cost", () => {
+    rail();
+    const bars = [...card().querySelectorAll(".studio-overview-row > i > u")].map((e) => (e as HTMLElement).style.width);
+    expect(bars).toEqual(["0%", "100%"]);
   });
 
   it("hands over to the context details without leaving both cards open", async () => {

@@ -64,6 +64,10 @@ type RecallResult struct {
 	// field, never a prefix cut from the sentence. Empty when hits were injected.
 	SuppressionCode SuppressionCode
 	StoreError      error `json:"-"`
+	// Unreadable names the saved fact files that exist but could not be read
+	// while this turn's pool was built. They are reported as unreadable, never
+	// counted as absent, and they do not stop the block when other facts load.
+	Unreadable []*FactReadError `json:"-"`
 	// ShadowHits is the Retrieval V2 ranking over the same pool, telemetry
 	// only: it never reaches the model and never affects Hits.
 	ShadowHits []ShadowHit
@@ -157,10 +161,14 @@ func FindOverrides(all []Memory) []Override {
 }
 
 type autoRecallDoc struct {
-	memory Memory
-	text   string
-	counts map[string]int
-	length int
+	memory      Memory
+	text        string
+	counts      map[string]int
+	length      int
+	mainCounts  map[string]int
+	mainLength  int
+	aliasCounts map[string]int
+	aliasLength int
 }
 
 // AutoRecall conservatively selects saved facts for a real user turn. It is
@@ -195,6 +203,7 @@ func autoRecallIndexed(index *RecallIndex, result RecallResult, opts RecallOptio
 		result.Suppress(SuppressEmptyStore, "memory store is empty")
 		return result
 	}
+	result.Unreadable = index.unreadable
 	// The shadow ranks the full pool before any production gate: what V1
 	// misses entirely is exactly what the comparison must be able to see.
 	result.ShadowHits = shadowRankV2(result.Query, index.fielded)
@@ -205,18 +214,26 @@ func autoRecallIndexed(index *RecallIndex, result RecallResult, opts RecallOptio
 	}
 	docs := index.docs
 	if len(docs) == 0 {
+		if len(result.Unreadable) > 0 {
+			// Nothing readable is left to recall: say the read failed rather
+			// than claim the store is empty, which is the absence this fix
+			// exists to rule out.
+			return recallReadFailure(result, result.Unreadable[0])
+		}
 		result.Suppress(SuppressEmptyStore, "memory store is empty")
 		return result
 	}
 
 	counts := make([]map[string]int, 0, len(docs))
-	totalLen := 0
+	mainLen, aliasLen := 0, 0
 	for _, doc := range docs {
 		counts = append(counts, doc.counts)
-		totalLen += doc.length
+		mainLen += doc.mainLength
+		aliasLen += doc.aliasLength
 	}
 	df := retrieval.DocumentFrequency(counts)
-	avgLen := float64(totalLen) / float64(len(docs))
+	avgMain := float64(mainLen) / float64(len(docs))
+	avgAlias := float64(aliasLen) / float64(len(docs))
 	snippetRunes := recallSnippetRunes(opts)
 	now := opts.Now
 	if now.IsZero() {
@@ -229,10 +246,12 @@ func autoRecallIndexed(index *RecallIndex, result RecallResult, opts RecallOptio
 		if !strongRecallMatch(result.Query, queryTerms, matched) {
 			continue
 		}
-		score := retrieval.BM25Score(doc.counts, doc.length, queryTerms, df, len(docs), avgLen)
-		if score <= 0 {
+		raw := retrieval.BM25Score(doc.mainCounts, doc.mainLength, queryTerms, df, len(docs), avgMain) +
+			aliasWeight*retrieval.BM25Score(doc.aliasCounts, doc.aliasLength, queryTerms, df, len(docs), avgAlias)
+		if raw <= 0 {
 			continue
 		}
+		score := raw * importanceWeight(doc.memory) * recentUseWeight(doc.memory, now)
 		if NormalizeFactScope(string(doc.memory.Scope)) == FactScopeProject {
 			score *= 1.08
 		}
@@ -242,9 +261,7 @@ func autoRecallIndexed(index *RecallIndex, result RecallResult, opts RecallOptio
 		if freshness == FreshnessExpired {
 			continue
 		}
-		if freshness == FreshnessStale {
-			score *= 0.92
-		}
+		score *= retentionWeight(doc.memory.Retention(now))
 		hits = append(hits, RecallHit{
 			Memory:    doc.memory,
 			Score:     score,
@@ -253,7 +270,8 @@ func autoRecallIndexed(index *RecallIndex, result RecallResult, opts RecallOptio
 			Snippet:   retrieval.MakeSnippet(doc.text, result.Query, queryTerms, snippetRunes),
 		})
 	}
-	if len(hits) == 0 {
+	constraints := constraintHitsFor(docs, hits, queryTerms, result.Query, now, snippetRunes)
+	if len(hits) == 0 && len(constraints) == 0 {
 		result.Suppress(SuppressNoMatch, "no sufficiently distinctive match")
 		return result
 	}
@@ -272,6 +290,8 @@ func autoRecallIndexed(index *RecallIndex, result RecallResult, opts RecallOptio
 		result.OmittedByLimit = len(hits) - limit
 		hits = hits[:limit]
 	}
+	hits = append(hits, neighborsOf(hits, docs, index.links, now)...)
+	hits = append(constraints, withoutHits(hits, constraints)...)
 
 	result.Hits, result.block, result.OmittedByBudget = buildRecallBlock(hits, result.CharBudget, result.OmittedByLimit)
 	result.UsedChars = utf8.RuneCountInString(result.block)
@@ -357,6 +377,10 @@ func strongRecallMatch(query string, queryTerms, matched []string) bool {
 
 func autoRecallSearchText(memory Memory) string {
 	return strings.Join([]string{memory.Name, memory.Title, memory.Description, memory.Keywords, memory.Body}, "\n")
+}
+
+func autoRecallMainText(memory Memory) string {
+	return strings.Join([]string{memory.Name, memory.Title, memory.Description, memory.Galaxy, memory.Body}, "\n")
 }
 
 func distinctiveQueryTerm(query, normalizedTerm string) bool {

@@ -57,6 +57,7 @@ func rebuildWithPrevious(ctx context.Context, old *control.Controller, previous 
 	if old == nil {
 		return nil, fmt.Errorf("boot: Rebuild requires the controller being replaced")
 	}
+	opts = inheritComposition(old, opts)
 	if _, observed := old.ObservePosture(); observed && opts.Observe == nil {
 		return nil, ErrObserveRebuild
 	}
@@ -82,7 +83,7 @@ func rebuildWithPrevious(ctx context.Context, old *control.Controller, previous 
 	var fromGraph *extension.DependencyGraph
 	if previous != nil && previous.Plan != nil && previous.Plan.Graph != nil {
 		fromGraph = previous.Plan.Graph
-	} else if g, err := buildRuntimeGraph(home, nil); err == nil {
+	} else if g, err := buildRuntimeGraph(home, nil, opts.Composition); err == nil {
 		fromGraph = g
 	}
 	opts.Graph = fromGraph
@@ -103,7 +104,7 @@ func rebuildWithPrevious(ctx context.Context, old *control.Controller, previous 
 	}
 
 	var toGraph *extension.DependencyGraph
-	if g, err := buildRuntimeGraph(home, nil); err == nil {
+	if g, err := buildRuntimeGraph(home, nil, opts.Composition); err == nil {
 		toGraph = g
 	}
 	var previousSnapshot *extension.RuntimeSnapshot
@@ -145,6 +146,7 @@ func rebuildWithPrevious(ctx context.Context, old *control.Controller, previous 
 // conversation, and the session axes a switch must not silently reset.
 type RuntimeMigration struct {
 	prevPath         string
+	prevModelRef     string
 	carried          []provider.Message
 	authorizations   control.SessionAuthorizations
 	toolApprovalMode string
@@ -161,6 +163,7 @@ type RuntimeMigration struct {
 func CaptureRuntimeMigration(old control.SessionAPI) RuntimeMigration {
 	m := RuntimeMigration{
 		prevPath:         old.SessionPath(),
+		prevModelRef:     old.ModelRef(),
 		carried:          old.History(),
 		toolApprovalMode: old.ToolApprovalMode(),
 		postureDefaulted: old.Posture().Defaulted,
@@ -177,13 +180,19 @@ func CaptureRuntimeMigration(old control.SessionAPI) RuntimeMigration {
 
 // ApplyRuntimeMigration is the single definition of what survives a rebuild,
 // so a frontend assembling its own replacement carries exactly what boot does.
-// old may be nil (outgoing runtime is not a live Controller); the two steps
-// reading it are skipped. Steps are infallible public control calls today —
+// old may be nil (outgoing runtime is not a live Controller); transfers that
+// require it are skipped. Steps are infallible public control calls today —
 // the error return is the fail-atomic seam for ones that gain failure modes.
 func ApplyRuntimeMigration(ctrl, old *control.Controller, m RuntimeMigration) error {
 	carried := spliceFreshSystemPrompt(m.carried, ctrl.History())
 	path := sessionstore.ContinueSessionPath(m.prevPath, ctrl.SessionDir(), ctrl.Label())
+	ctrl.InheritDispatchSession(old, path)
 	ctrl.AdoptHistory(carried, path)
+	// Same conversation, different model: the carried blocks were composed
+	// for the model being replaced, so this one is owed them once.
+	if old != nil && m.prevModelRef != ctrl.ModelRef() {
+		ctrl.RestateStandingProjection()
+	}
 
 	// Re-apply session axes a rebuild must not reset.
 	if m.postureDefaulted {

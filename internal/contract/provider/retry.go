@@ -204,7 +204,7 @@ func UsageWithRequestAttemptCount(ctx context.Context, usage *Usage) *Usage {
 		if count <= 0 {
 			return nil
 		}
-		return &Usage{RequestCount: count}
+		return &Usage{RequestCount: count, Estimated: true}
 	}
 	result := *usage
 	if count > 0 {
@@ -356,6 +356,7 @@ func SendWithRetry(ctx context.Context, httpClient *http.Client, opts SendOption
 			return nil, fmt.Errorf("%s: build request: %w", opts.Provider, err)
 		}
 		recordRequestAttempt(ctx)
+		noteUpload(opts.Provider, req.ContentLength)
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			lastErr = fmt.Errorf("%s: request failed: %w", opts.Provider, err)

@@ -52,7 +52,7 @@ type Reporter struct {
 
 func Start(opts Options) *Reporter {
 	if !Enabled(opts.Mode, opts.Version, opts.Interactive) {
-		if strings.EqualFold(strings.TrimSpace(opts.Mode), "off") || envOptOut() {
+		if Retired || strings.EqualFold(strings.TrimSpace(opts.Mode), "off") || envOptOut() {
 			_ = Cleanup(opts.HomeDir)
 		}
 		return nil
@@ -155,11 +155,6 @@ type sink struct {
 func (s *sink) Emit(e event.Event) {
 	s.observe(e)
 	s.inner.Emit(e)
-}
-
-func (s *sink) RecordProtocolRecovery(a event.ProtocolRecoveryAudit) {
-	add(s.counts, "tool_call_reasoning_recovery", string(a.Kind), 1)
-	event.RecordProtocolRecovery(s.inner, a)
 }
 
 func (s *sink) observe(e event.Event) {

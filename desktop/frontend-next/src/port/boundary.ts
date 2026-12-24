@@ -9,6 +9,9 @@ export interface PermissionLists {
   allow: string[];
   ask: string[];
   deny: string[];
+  // Ask before a call that copies text an external result gave the task. On a
+  // save, absent leaves it as it is.
+  askOnExternalOrigin?: boolean;
 }
 
 export interface DormantPermissionRule {
@@ -99,21 +102,15 @@ export interface BrowserToolsSettings {
   path: string;
 }
 
+export interface PresentFilesSettings {
+  enabled: boolean;
+  path: string;
+}
+
 // How a sub-agent that declared no write_paths holds its claim, as the user
 // file records it. A project file cannot set it, so there is one value.
 export interface SubagentClaimsSettings {
   optimistic: boolean;
-  path: string;
-}
-
-// The bounds on guidance sent to a running sub-agent, as the user file records
-// them: bytes in one message and messages per minute to one sub-agent, zero
-// lifting a bound. A project file cannot set them.
-export interface SubagentSteerSettings {
-  maxBytes: number;
-  perMinute: number;
-  defaultMaxBytes: number;
-  defaultPerMinute: number;
   path: string;
 }
 
@@ -123,6 +120,7 @@ export interface SubagentSteerSettings {
 // opened after it.
 export interface WriteLeaseSettings {
   optimistic: boolean;
+  maxWaitMinutes: number;
   path: string;
 }
 
@@ -137,6 +135,23 @@ export interface PlanApprovalSettings {
 // A project file cannot set it.
 export interface DefaultModeSettings {
   plan: boolean;
+  path: string;
+}
+
+// One tool on the settings page: whether the user removed it, and which host
+// feature needs it when it cannot be removed.
+export interface ToolSetting {
+  name: string;
+  description: string;
+  disabled: boolean;
+  requiredBy?: string;
+  byProject?: boolean;
+}
+
+// The tools a request carries plus the ones the user removed, as the user file
+// records them.
+export interface ToolSettings {
+  tools: ToolSetting[];
   path: string;
 }
 
@@ -189,6 +204,9 @@ export interface PeersSettings {
   // Ceilings on chained and simultaneous dispatches; 0 removes a ceiling.
   max_dispatch_depth: number;
   max_dispatched_sessions: number;
+  // The user's standing yes for open_projects to add folders inside the session's
+  // own workspace without a card; it applies at the next call.
+  open_nested: boolean;
   path: string;
   applies: "next_turn";
   pending: boolean;
@@ -203,6 +221,7 @@ export interface PeersSettingsEdit {
   release_projects?: string[];
   max_dispatch_depth?: number;
   max_dispatched_sessions?: number;
+  open_nested?: boolean;
 }
 
 export type PeerRemember = "project" | "none";
@@ -261,6 +280,11 @@ export interface DisplayCurrencySettings {
 // holds it.
 export interface FoldWorkSettings {
   fold: boolean;
+  path: string;
+}
+
+export interface ChangedSettings {
+  keys: string[];
   path: string;
 }
 
@@ -345,13 +369,6 @@ export interface SessionRefSettings {
   defaultTokens: number;
   minTokens: number;
   maxTokens: number;
-  path: string;
-}
-
-// Whether the end-of-turn delivery receipt is drawn as a card; the user file
-// holds it, so the terminal reads the same answer.
-export interface ReceiptSettings {
-  show: boolean;
   path: string;
 }
 

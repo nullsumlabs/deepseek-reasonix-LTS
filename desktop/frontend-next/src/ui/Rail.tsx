@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { t } from "../i18n";
+import { renderedBox } from "./findland";
+import { StudioIcon } from "./StudioIcon";
+import { fold, grow, HEAD, nearest, place, viewBand, within, type RailView } from "./railgeom";
 
 export interface RailMark {
   id: string;
   text: string;
-  // Which block holds it and where inside that block, because the block is what
-  // survives virtualisation: an unmounted one is a placeholder with the right
-  // height, so its position is known even when the message itself has no node.
-  // Position in the transcript, in entries. The rail no longer places by it
-  // (see layout), but a jump still lands by block and offset.
+  // Position in the transcript, in entries: where the mark is drawn while the
+  // blocks have no measured geometry to place it by.
   at: number;
+  // The message's index in the session log, which survives a reload: `at` is an
+  // index into the rendered list, and that list drops host chrome, notices and
+  // tool rows, so it shifts. Absent for a mark whose item has no logged index.
+  msgIndex?: number;
   // Which block holds it, for a jump: the block is what exists while the
   // message itself is unmounted.
   block: number;
@@ -26,42 +30,49 @@ interface Props {
   scroll: RefObject<HTMLDivElement | null>;
   flow: RefObject<HTMLDivElement | null>;
   onJump: (mark: RailMark) => void;
+  /** Which conversation these marks belong to. Stars are stored per conversation,
+   *  because the same position in two conversations is two different questions.
+   *  Empty until the conversation is saved: its stars are then kept in memory. */
+  scope: string;
   // Only the transcript on screen answers the keys; a pane on another tab keeps
   // its rail but must not fight for them.
   bound: boolean;
+  /** Raw messages still unloaded before the first mark. A paged conversation
+   *  mounts only its tail, so the rail would otherwise look complete while most
+   *  of the conversation is still on disk. */
+  earlier?: number;
+  onLoadEarlier?: () => void;
 }
 
-// The native scrollbar owns continuous position. The semantic rail is a compact
-// fisheye index, like Codex: questions stay together in reading order and only
-// the neighbourhood under the pointer expands. Spreading sparse turns across
-// the full height makes two messages look like unrelated controls.
-const STEP = 9;
-const PAD = 26;
+// A star belongs to one question in one conversation. It is stored by the
+// question's position in the transcript, not by the row's id: `nextId` is a
+// per-load counter, so "i7" names a different message after a reload — and the
+// same "i7" in every other conversation.
+const BOOKMARK_KEY = "rx-rail-marks";
 
-// Marks closer than this are not told apart by eye or by pointer, so only one of
-// them is drawn; the rest stay addressable through their positions.
-const MIN_GAP = 2;
-
-// Length and weight fall away from whichever mark the pointer has picked out,
-// and every mark is the same until one is picked. A cosine rather than a line:
-// a linear falloff has a corner at the focus, which reads as the neighbours
-// being a different kind of thing rather than the same thing further away.
-const REACH = 5;
-
-function layout(count: number, rail: number) {
-  if (count <= 0) return [] as number[];
-  const room = Math.max(0, rail - PAD * 2);
-  const step = count > 1 ? Math.min(STEP, room / (count - 1)) : STEP;
-  const span = (count - 1) * step;
-  const start = rail / 2 - span / 2;
-  return Array.from({ length: count }, (_, i) => start + i * step);
+function bookmarkKey(scope: string) {
+  return `${BOOKMARK_KEY}:${scope}`;
 }
 
-/** How strongly a mark answers the focus: 1 at it, 0 beyond REACH. */
-function pull(i: number, focus: number): number {
-  if (focus < 0) return 0;
-  const d = Math.abs(i - focus);
-  return d > REACH ? 0 : (Math.cos((Math.PI * d) / REACH) + 1) / 2;
+function loadBookmarks(scope: string): Set<string> {
+  if (!scope) return new Set();
+  try {
+    const raw = localStorage.getItem(bookmarkKey(scope));
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    return new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveBookmarks(scope: string, marks: Set<string>) {
+  if (!scope) return;
+  try {
+    localStorage.setItem(bookmarkKey(scope), JSON.stringify([...marks]));
+  } catch {
+    // A full or blocked store leaves the star in memory for this session; the
+    // rail is not the place to report it.
+  }
 }
 
 /** Convert a pointer position from the screen-sized rectangle into the rail's
@@ -73,32 +84,103 @@ export function railLocalY(clientY: number, rectTop: number, rectHeight: number,
   return (clientY - rectTop) * (railHeight / rectHeight);
 }
 
-export function Rail({ marks, total, scroll, flow, onJump, bound }: Props) {
+
+// Where each mark sits in the scrolled content, as a fraction of its height: a
+// mounted message by its own box, an unmounted one by its offset inside its
+// block, which is mounted or a placeholder holding the block's real height.
+function fractions(marks: RailMark[], total: number, root: HTMLElement, inner: HTMLElement): number[] {
+  const height = root.scrollHeight;
+  const chunks = inner.querySelectorAll<HTMLElement>(".chunk");
+  const base = root.getBoundingClientRect().top - root.scrollTop;
+  const boxes = [...chunks].map((c) => c.getBoundingClientRect());
+  const measured = height > 0 && marks.every((m) => (boxes[m.block]?.height ?? 0) > 0);
+  if (!measured) return marks.map((m) => m.at / Math.max(1, total - 1));
+  return marks.map((m) => {
+    const own = inner.querySelector(`[data-item="${CSS.escape(m.id)}"]`);
+    const box = own ? renderedBox(own as HTMLElement).getBoundingClientRect() : null;
+    if (box && box.height > 0) return (box.top - base) / height;
+    const block = boxes[m.block];
+    return (block.top - base + (m.of > 1 ? m.within / m.of : 0) * block.height) / height;
+  });
+}
+
+const StarGlyph = () => (
+  <StudioIcon name="sparkle" className="srail-star" />
+);
+
+export function Rail({ marks, total, scroll, flow, onJump, bound, scope, earlier = 0, onLoadEarlier }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [tops, setTops] = useState<number[]>([]);
+  const [band, setBand] = useState<{ top: number; height: number } | null>(null);
+  // The drawn thing the pointer or the keys picked out; `keyed` when the keys did.
   const [at, setAt] = useState(-1);
+  const [keyed, setKeyed] = useState(false);
+  // Which run has been opened into its own messages. A run is one segment
+  // standing for many; opening it lets the reader pick the one they meant.
+  const [opened, setOpened] = useState<number | null>(null);
+  // The pointer crosses a gap between a run and the list beside it, so closing
+  // waits briefly instead of dropping the list the moment the line is left.
+  const closer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hold = useCallback(() => {
+    if (closer.current !== undefined) { clearTimeout(closer.current); closer.current = undefined; }
+  }, []);
+  const release = useCallback(() => {
+    hold();
+    closer.current = setTimeout(() => setOpened(null), 200);
+  }, [hold]);
+  useEffect(() => () => { hold(); }, [hold]);
   // Which mark the keys last walked to. Kept apart from `at`, which the pointer
   // owns: hovering somewhere else must not move where the keys resume from.
   const here = useRef(-1);
-  // Rail height is read when the surface changes rather than on every streamed
-  // frame.
+  const [stars, setStars] = useState<Set<string>>(() => loadBookmarks(scope));
+  const starScope = useRef(scope);
+  useEffect(() => {
+    const from = starScope.current;
+    starScope.current = scope;
+    if (from === scope) return;
+    setStars((prev) => {
+      // The first save names the conversation the stars were placed in.
+      if (from || !scope || prev.size === 0) return loadBookmarks(scope);
+      const next = new Set([...loadBookmarks(scope), ...prev]);
+      saveBookmarks(scope, next);
+      return next;
+    });
+  }, [scope]);
+  const star = useCallback((msgIndex: number | undefined) => {
+    if (msgIndex === undefined) return;
+    const key = String(msgIndex);
+    setStars((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      saveBookmarks(scope, next);
+      return next;
+    });
+  }, [scope]);
+  const starred = (m: RailMark | undefined) => m?.msgIndex !== undefined && stars.has(String(m.msgIndex));
+  const head = earlier > 0 && onLoadEarlier ? HEAD : 0;
   const geom = useRef({ rail: 1 });
+
+  const follow = useCallback(() => {
+    const root = scroll.current;
+    if (root) setBand(viewBand(root.scrollTop, root.clientHeight, root.scrollHeight, geom.current.rail, head));
+  }, [scroll, head]);
 
   const measure = useCallback(() => {
     const root = scroll.current;
     const inner = flow.current;
     const box = host.current;
-    if (!root || !inner || !box) return;
-    const rail = root.clientHeight;
+    const rail = root?.clientHeight ?? 0;
+    // A rail with no height is one not laid out yet, not one every mark shares.
+    if (!root || !inner || !box || rail <= 0) return;
     box.style.setProperty("--rail-h", rail + "px");
     geom.current = { rail };
-    setTops(layout(marks.length, rail));
-  }, [marks, total, scroll, flow]);
+    setTops(place(fractions(marks, total, root, inner), rail, head));
+    follow();
+  }, [marks, total, scroll, flow, head, follow]);
 
-  // Deferred for the same reason the size observer below is: measure() reads
-  // clientHeight and scrollHeight, and running that inside the commit that just
-  // mounted a transcript forces a whole-document layout. One frame later the
-  // browser has done it anyway.
+  // A frame late: measure() reads layout, and inside the commit that mounted a
+  // transcript that read would force a whole-document layout of its own.
   useEffect(() => {
     const raf = requestAnimationFrame(measure);
     return () => cancelAnimationFrame(raf);
@@ -108,10 +190,7 @@ export function Rail({ marks, total, scroll, flow, onJump, bound }: Props) {
     const root = scroll.current;
     const inner = flow.current;
     if (!root || !inner) return;
-    // One measurement per frame, not one per mutation. Mounting a long
-    // transcript resizes the content once per block, and measure() reads
-    // clientHeight and scrollHeight — a forced layout apiece, then a state
-    // update that renders the rail again.
+    // One measurement per frame, not one per block that resized while mounting.
     let raf = 0;
     const ro = new ResizeObserver(() => {
       if (raf) return;
@@ -122,17 +201,31 @@ export function Rail({ marks, total, scroll, flow, onJump, bound }: Props) {
     });
     ro.observe(inner);
     ro.observe(root);
+    let moved = 0;
+    const onScroll = () => {
+      if (!moved) moved = requestAnimationFrame(() => { moved = 0; follow(); });
+    };
+    root.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       if (raf) cancelAnimationFrame(raf);
+      if (moved) cancelAnimationFrame(moved);
       ro.disconnect();
+      root.removeEventListener("scroll", onScroll);
     };
-  }, [scroll, flow, measure]);
+  }, [scroll, flow, measure, follow]);
 
-  // Ctrl/⌘ + ↑/↓ walks the marks. Which one you are "at" is decided by the viewport,
-  // not by a cursor the rail would have to keep: the nearest mark above the top
-  // of the view is where you are, so the keys agree with what you can see.
+  // Until the first measurement every mark is drawn on its own, unplaced, so
+  // the marks exist to be named and focused from the first frame.
+  const view: RailView[] = useMemo(
+    () => (tops.length === marks.length ? fold(tops) : marks.map((_m, i) => ({ top: 0, bottom: 0, from: i, to: i, single: true }))),
+    [tops, marks],
+  );
+
+  // Ctrl/⌘ + ↑/↓ walks the marks. Until the keys have walked anywhere, where
+  // you are is the viewport: the mark nearest the top of what you can see.
   useEffect(() => {
     if (!bound) return;
+    let fade: ReturnType<typeof setTimeout> | undefined;
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
       const el = e.target as HTMLElement | null;
@@ -140,117 +233,143 @@ export function Rail({ marks, total, scroll, flow, onJump, bound }: Props) {
       const root = scroll.current;
       if (!root || tops.length === 0) return;
       const up = e.key === "ArrowUp";
-      // Walk the marks themselves. The nearest starting point is derived from
-      // the same transcript fraction used by the overview ruler.
       let pick: number;
       if (here.current >= 0) {
         pick = here.current + (up ? -1 : 1);
       } else {
-        // Nothing walked yet: start from whichever mark the viewport is nearest,
-        // which is the one fraction of the transcript it is showing. Measured
-        // against where each message sits in the transcript, not against the
-        // overview track rather than any currently mounted card geometry.
-        const seen = Math.min(1, root.scrollTop / Math.max(1, root.scrollHeight - root.clientHeight));
-        const place = (i: number) => marks[i].at / Math.max(1, total);
-        const near = marks.reduce((best, _m, i) => (Math.abs(place(i) - seen) < Math.abs(place(best) - seen) ? i : best), 0);
+        const [seen] = place([root.scrollTop / Math.max(1, root.scrollHeight)], geom.current.rail, head);
+        const near = tops.reduce((best, top, i) => (Math.abs(top - seen) < Math.abs(tops[best] - seen) ? i : best), 0);
         pick = up ? near : Math.min(near + 1, tops.length - 1);
       }
       if (pick < 0 || pick >= marks.length) return;
       here.current = pick;
       e.preventDefault();
       onJump(marks[pick]);
-      setAt(pick);
-      setTimeout(() => setAt((v) => (v === pick ? -1 : v)), 1400);
+      const slot = view.findIndex((v) => pick >= v.from && pick <= v.to);
+      if (slot < 0) return;
+      setAt(slot);
+      setKeyed(true);
+      clearTimeout(fade);
+      fade = setTimeout(() => { setAt((v) => (v === slot ? -1 : v)); setKeyed(false); }, 1400);
     };
     addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
-  }, [bound, tops, marks, total, scroll, onJump]);
+    return () => { clearTimeout(fade); removeEventListener("keydown", onKey); };
+  }, [bound, tops, marks, view, head, scroll, onJump]);
 
-  // The pointer's y decides which mark it means. Hitting a three-pixel line is
-  // not a thing anyone should have to do, and a mark that moved under the
-  // pointer to acknowledge the hover would take itself out from under it.
+  // The pointer's y decides which mark it means, so nobody has to hit a 2px
+  // line, and a line growing under the pointer cannot take itself out from under it.
   const aim = (y: number) => {
-    let best = -1;
-    let dist = Infinity;
-    tops.forEach((top, i) => {
-      const d = Math.abs(top - y);
-      if (d < dist) {
-        dist = d;
-        best = i;
-      }
-    });
-    // Give every two-pixel mark a generous hit corridor; the visible line can
-    // stay quiet without demanding pixel-perfect pointing.
-    setAt(dist <= 40 ? best : -1);
+    const next = nearest(view, y);
+    setAt(next);
+    setKeyed(false);
+    const hit = next >= 0 ? view[next] : null;
+    if (!hit) return;
+    hold();
+    setOpened(hit.single ? null : next);
   };
 
-  const drawn = useMemo(() => {
-    if (tops.length !== marks.length) return marks.map((_m, i) => i);
-    const out: number[] = [];
-    let last = -Infinity;
-    tops.forEach((top, i) => {
-      if (top - last >= MIN_GAP || i === tops.length - 1) {
-        out.push(i);
-        last = top;
-      }
-    });
-    return out;
-  }, [tops, marks]);
-
-  if (marks.length === 0) return null;
-  const shown = at >= 0 ? marks[at] : null;
+  if (marks.length < 3) return null;
+  const shown = opened === null && at >= 0 && at < view.length && view[at].single ? view[at] : null;
+  const peek = shown ? marks[shown.from] : null;
+  const run = opened !== null ? view[opened] : undefined;
+  const clamp = (y: number, edge: number) => Math.min(Math.max(y, edge), Math.max(edge, geom.current.rail - edge));
 
   return (
-    <div className="railhost" ref={host} aria-hidden={undefined}>
+    <div className="railhost" ref={host}>
+      {/* A paged conversation mounts only its tail; without this the rail
+          would read as the whole of a conversation that is mostly on disk. */}
+      {head > 0 && (
+        <button type="button" className="srail-earlier" data-action="history.more" onClick={onLoadEarlier}
+          aria-label={t("chat.n_more_messages_before_these", { n: earlier })}>
+          <StudioIcon name="arrow" />
+          {earlier}
+          <span className="srail-tip" aria-hidden="true">{t("chat.n_more_messages_before_these", { n: earlier })}</span>
+        </button>
+      )}
       <nav
         className="srail"
-        aria-label={t("你说过的话")}
+        aria-label={t("chat.what_you_said")}
+        data-action-click="rail.jump"
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           aim(railLocalY(e.clientY, rect.top, rect.height, geom.current.rail));
         }}
-        onMouseLeave={() => setAt(-1)}
+        onMouseLeave={() => { setAt(-1); release(); }}
         onClick={(e) => {
-          if (e.target !== e.currentTarget) return;
-          const i = at;
-          if (i >= 0) onJump(marks[i]);
+          if (e.target !== e.currentTarget || at < 0 || at >= view.length) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          onJump(marks[within(tops, view[at], railLocalY(e.clientY, rect.top, rect.height, geom.current.rail))]);
         }}
       >
-        {drawn.map((i) => {
-          const m = marks[i];
-          const lit = pull(i, at);
+        {band && <div className="srail-band" style={{ top: band.top, height: band.height }} />}
+        {view.map((v, i) => {
+          const m = marks[v.from];
+          const folded = !v.single;
+          let lit = starred(m);
+          for (let k = v.from + 1; !lit && k <= v.to; k++) lit = starred(marks[k]);
+          const seen = band !== null && v.bottom >= band.top && v.top <= band.top + band.height;
+          const base = folded ? 12 : m.files > 0 ? 14 : 10;
+          const tall = Math.max(4, v.bottom - v.top);
           return (
             <button
-              key={m.id}
+              key={folded ? `fold-${v.from}` : m.id}
+              type="button"
               className="srail-m"
-              style={{ top: tops[i] ?? 0 }}
+              style={{ top: (v.top + v.bottom) / 2, ...(folded ? { height: tall + 8, marginTop: -(tall + 8) / 2 } : {}) }}
               data-on={i === at ? "" : undefined}
-              aria-label={t("定位到你说的：{text}", { text: m.text.slice(0, 40) })}
-              onFocus={() => setAt(i)}
+              data-keyed={i === at && keyed ? "" : undefined}
+              data-folded={folded ? "" : undefined}
+              data-starred={lit ? "" : undefined}
+              data-seen={seen ? "" : undefined}
+              data-edits={!folded && m.files > 0 ? "" : undefined}
+              aria-label={folded
+                ? t("chat.jump_to_questions_a_to", { a: v.from + 1, b: v.to + 1 })
+                : t("chat.jump_to_what_you_said", { text: m.text.slice(0, 40) })}
+              data-action-click="rail.jump"
+              data-action-contextmenu="rail.star"
+              data-action-keydown="rail.star"
+              onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) setAt(i); }}
               onBlur={() => setAt(-1)}
-              onClick={() => onJump(m)}
+              onClick={() => {
+                if (!folded) { onJump(m); return; }
+                if (opened === i) { setOpened(null); onJump(m); return; }
+                setOpened(i);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                star(m.msgIndex);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "s" && e.key !== "S") return;
+                e.preventDefault();
+                star(m.msgIndex);
+              }}
             >
-              {/* 会动的是这条线，按钮本身不动 —— 它一动就会从指针底下跑掉。
-                  长度和浓淡都是到焦点的距离的函数，静止时人人相等：尺寸原来
-                  跟着这一轮碰过的文件数走，那让一列本该等价的入口长短不一，
-                  而「碰了几个文件」这句话悬停时就在旁边说得清楚。 */}
-              <i style={{ "--lit": lit.toFixed(3) } as CSSProperties} />
+              <i style={{ "--w": `${base + (at >= 0 && !folded ? grow(Math.abs(i - at)) : 0)}px`, ...(folded ? { "--h": `${tall}px` } : {}) } as CSSProperties} />
             </button>
           );
         })}
       </nav>
-      {/* 贴着轨道两端的那几条，预览要收进容器里 —— 否则它会被裁掉一半 */}
-      {shown && (
-        <div
-          className="srail-peek"
-          style={{ top: Math.min(Math.max(tops[at] ?? 0, 44), Math.max(44, geom.current.rail - 44)) }}
-          role="tooltip"
-        >
+      {run && !run.single && (
+        <div className="srail-sub" style={{ top: clamp((run.top + run.bottom) / 2, 150) }} onMouseEnter={hold} onMouseLeave={release}>
+          <div className="srail-subhd">{t("chat.questions_a_to_b", { a: run.from + 1, b: run.to + 1 })}</div>
+          {marks.slice(run.from, run.to + 1).map((mk, k) => (
+            <button key={mk.id} type="button" className="srail-subrow" data-action="rail.pick" onClick={() => { setOpened(null); onJump(mk); }}>
+              <span className="n">{run.from + k + 1}</span>
+              <span className="tx">{mk.text.slice(0, 60)}</span>
+              {starred(mk) && <StarGlyph />}
+            </button>
+          ))}
+        </div>
+      )}
+      {shown && peek && (
+        <div className="srail-peek" style={{ top: clamp(shown.top, 44) }} role="tooltip">
           <div className="hd">
-            <span className="n">{t("你的第 {n} 条消息", { n: at + 1 })}</span>
-            {shown.files > 0 && <span>{t("{n} 个文件", { n: shown.files })}</span>}
+            <span>{t("chat.your_message_n", { n: shown.from + 1 })}</span>
+            {peek.files > 0 && <><span className="dot">·</span><span>{t("chat.changed_n_files", { n: peek.files })}</span></>}
           </div>
-          <div className="tx">{shown.text}</div>
+          <div className="tx">{peek.text}</div>
+          <div className="keys">{t("chat.click_to_jump_right_click")}</div>
         </div>
       )}
     </div>

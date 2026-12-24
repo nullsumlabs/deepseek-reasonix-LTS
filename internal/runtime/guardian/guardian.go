@@ -78,16 +78,16 @@ func NewSession(prov provider.Provider, readOnlyReg *tool.Registry, hooks agent.
 	}
 	sess := sessionstore.NewSession(policyPrompt)
 	ag := agent.New(prov, readOnlyReg, sess, agent.Options{
-		ModelRef:            strings.TrimSpace(modelRef),
-		MaxSteps:            6, // guardian reviews: enough for a few read-only tool calls
-		Temperature:         temperature,
-		RequireVisibleFinal: true, // each review must produce its own parseable verdict
-		Hooks:               hooks,
-		CheckTargetAccess:   checkTargetAccess,
+		ModelRef:          strings.TrimSpace(modelRef),
+		MaxSteps:          6, // guardian reviews: enough for a few read-only tool calls
+		Temperature:       temperature,
+		Hooks:             hooks,
+		CheckTargetAccess: checkTargetAccess,
+		ReadOnlyExecution: true,
 		// Use the shared context window so the guardian session can compact
 		// itself when it grows too large across many reviews.
 		ContextWindow:          100_000,
-		CompactRatio:           0.85,
+		CompactRatio:           0.90,
 		StrictAlternatingRoles: true,
 		// Guardian's own sink drops everything — the audit line (emitTo) is the
 		// only user-visible output. Usage events are captured internally for
@@ -192,6 +192,9 @@ func (gs *Session) review(ctx context.Context, toolName string, args json.RawMes
 	var assessment Assessment
 	if agentErr != nil {
 		gs.rollbackReview(before, rewriteBefore)
+		// The turns these entries came from went with the rollback, so the
+		// cursor goes back too: left advanced, they are never resent.
+		gs.cursor = TranscriptCursor{HistoryVersion: oldVersion, EntryCount: oldCount}
 		failure = fmt.Errorf("guardian review failed: %w", agentErr)
 		assessment = Assessment{
 			RiskLevel:         "high",

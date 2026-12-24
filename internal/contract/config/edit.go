@@ -372,12 +372,6 @@ func (c *Config) SetCLIUpdateChannel(channel string) error {
 	return nil
 }
 
-// SetColdResumePrune toggles auto-elision of stale tool results on cold resume.
-func (c *Config) SetColdResumePrune(enabled bool) error {
-	c.Agent.ColdResumePrune = &enabled
-	return nil
-}
-
 // SetDesktopTelemetry sets whether the desktop sends the anonymous daily ping.
 func (c *Config) SetDesktopTelemetry(enabled bool) error {
 	c.Desktop.Telemetry = &enabled
@@ -406,15 +400,15 @@ func (c *Config) SetCLITelemetryMode(mode string) error {
 }
 
 // SetDesktopConversationWidth sets the max transcript width preference.
-// standard reads; full widens the transcript; full-all the composer too.
+// full widens the transcript; full-all the composer too; custom uses WidthPercent.
 func (c *Config) SetDesktopConversationWidth(width string) error {
 	switch strings.ToLower(strings.TrimSpace(width)) {
 	case "", "standard":
 		c.Desktop.ConversationWidth = "standard"
-	case "full", "full-all":
+	case "full", "full-all", "custom":
 		c.Desktop.ConversationWidth = strings.ToLower(strings.TrimSpace(width))
 	default:
-		return fmt.Errorf("conversation width %q: must be standard|full|full-all", width)
+		return fmt.Errorf("conversation width %q: must be standard|full|full-all|custom", width)
 	}
 	return nil
 }
@@ -952,28 +946,6 @@ func removePluginFromSourceForRootLocked(entry PluginEntry, path string) (bool, 
 	return true, path, nil
 }
 
-// RemovePluginFromEffectiveSourceForRoot removes only the declaration currently
-// selected by the project-over-global precedence rules.
-func RemovePluginFromEffectiveSourceForRoot(root, name string) (PluginEntry, bool, string, error) {
-	unlock, err := LockConfigFilesEdits(mcpConfigSourcePathsForRoot(root)...)
-	if err != nil {
-		return PluginEntry{}, false, "", fmt.Errorf("remove effective MCP server: %w", err)
-	}
-	defer unlock()
-
-	cfg, err := LoadForRootReadOnly(root)
-	if err != nil {
-		return PluginEntry{}, false, "", err
-	}
-	entry, found := pluginEntryByName(cfg.Plugins, strings.TrimSpace(name))
-	if !found {
-		return PluginEntry{}, false, "", nil
-	}
-	path := MCPConfigPathForEntry(root, entry)
-	removed, path, err := removePluginFromSourceForRootLocked(entry, path)
-	return entry, removed, path, err
-}
-
 // mcpConfigSourcePathsForRoot returns every writable source whose precedence can
 // decide which declaration is effective. A source-selection operation must lock
 // all of them before loading, otherwise another process can add a higher-priority
@@ -981,13 +953,10 @@ func RemovePluginFromEffectiveSourceForRoot(root, name string) (PluginEntry, boo
 // of a now-shadowed source.
 func mcpConfigSourcePathsForRoot(root string) []string {
 	resolvedRoot := resolveRoot(root)
-	projectTOML := ProjectConfigPath(resolvedRoot)
-	projectMCPJSON := mcpJSONFile
-	if resolvedRoot != "." {
-		projectMCPJSON = filepath.Join(resolvedRoot, mcpJSONFile)
-	}
+	projectMCPJSON := filepath.Join(resolvedRoot, mcpJSONFile)
 	paths := append([]string{}, processRoots().userConfigCandidatePaths()...)
-	paths = append(paths, projectTOML, projectMCPJSON)
+	paths = append(paths, ProjectConfigPaths(resolvedRoot)...)
+	paths = append(paths, projectMCPJSON)
 	if legacy := legacyConfigPath(); strings.TrimSpace(legacy) != "" {
 		paths = append(paths, legacy)
 	}

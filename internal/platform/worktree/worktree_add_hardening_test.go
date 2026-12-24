@@ -84,31 +84,6 @@ func TestCreateDoesNotRunConditionallyIncludedDrivers(t *testing.T) {
 	markerAbsent(t, marker, "Create")
 }
 
-// CreateCandidate checks a snapshot out detached; a conditional include keyed
-// on the new worktree's gitdir is evaluated in that checkout child.
-func TestCreateCandidateDoesNotRunConditionallyIncludedDrivers(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("payload script is POSIX shell")
-	}
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
-	repo := testenv.TempDir(t)
-	marker := plantConditionalDriver(t, repo, "gitdir:**/worktrees/**")
-	snap, err := TakeSnapshot(context.Background(), opened(t, repo))
-	if err != nil {
-		t.Fatalf("TakeSnapshot: %v", err)
-	}
-	c, err := CreateCandidate(context.Background(), snap, filepath.Join(testenv.TempDir(t), "candidates"))
-	if err != nil {
-		t.Fatalf("CreateCandidate: %v", err)
-	}
-	if got := readRepoFile(t, c.WorkspaceRoot, "f.txt"); got != "hello\n" {
-		t.Fatalf("candidate f.txt = %q, want the committed bytes", got)
-	}
-	markerAbsent(t, marker, "CreateCandidate")
-}
-
 // When populating the new worktree fails, Create leaves neither the worktree
 // nor the branch its add created behind.
 func TestCreateCleansUpBranchWhenPopulateFails(t *testing.T) {
@@ -118,7 +93,7 @@ func TestCreateCleansUpBranchWhenPopulateFails(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	repo := t.TempDir()
+	repo := testenv.TempDir(t)
 	git := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
@@ -140,13 +115,13 @@ func TestCreateCleansUpBranchWhenPopulateFails(t *testing.T) {
 	git("commit", "-q", "-m", "init")
 	// A user-scope required filter whose smudge fails: user scope stays live,
 	// so the checkout inside the new worktree fails.
-	global := filepath.Join(t.TempDir(), "gitconfig")
+	global := filepath.Join(testenv.TempDir(t), "gitconfig")
 	if err := os.WriteFile(global, []byte("[filter \"req\"]\n\tclean = cat\n\tsmudge = false\n\trequired = true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 
-	if _, err := Create(context.Background(), opened(t, repo), t.TempDir()); err == nil {
+	if _, err := Create(context.Background(), opened(t, repo), testenv.TempDir(t)); err == nil {
 		t.Fatal("Create succeeded with a failing required filter, want an error")
 	}
 	if refs := strings.TrimSpace(git("for-each-ref", "--format=%(refname)", "refs/heads/reasonix/")); refs != "" {

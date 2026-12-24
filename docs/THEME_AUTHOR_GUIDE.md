@@ -86,6 +86,21 @@ The authoritative vocabulary is the kernel's [`Tokens` map](../internal/ext/them
 
 The frontend maps the vocabulary to CSS variables in [`theme.ts`](../desktop/frontend-next/src/ui/theme.ts). The kernel's [`TestThemeTokenVocabularyMatchesTheFrontend`](../internal/ext/theme/tokens_test.go) checks that both sides agree.
 
+Code is coloured by nine optional tokens, in the file editor and in rendered
+code blocks alike. A pack that omits one keeps what each surface draws today.
+
+| Token | Colours | When omitted |
+| --- | --- | --- |
+| `synKeyword`, `synString`, `synNumber`, `synFunction` | keywords, strings, numbers, function names | Studio's own colour |
+| `synComment` | comments | the faint ink |
+| `synType` | type and class names | the `synFunction` colour |
+| `synOperator`, `synPunctuation` | operators, punctuation | the quiet ink in blocks, the text ink in the editor |
+| `synVariable` | variables | the surrounding text |
+
+A more specific code token, such as a function name, still takes its own colour.
+Hold every code colour you set to AA contrast on `codeBg`; the kernel's tests
+check it for the shipped packs.
+
 `accent` paints filled controls; `accentFg` is text on that fill. Optional
 `accentInk` paints accent-coloured text on ordinary surfaces and tinted washes.
 
@@ -93,10 +108,10 @@ When absent, Studio mixes 65% `accent` with 35% `fg` (or the current text colour
 Choose these as separate contrast pairs. Older readers ignore `accentInk` and
 continue loading the other schema-version-1 tokens.
 
-The built-in **清白蓝 / Clear Blue** (`official-clear-blue`) and **茶绿 / Tea Green**
-(`official-tea-green`) are plain light/dark palettes. They use no wallpaper, sky,
-font or radius overrides. They are opt-in; an empty `desktop.theme_pack` still
-selects the unchanged default.
+The built-in **清白蓝 / Clear Blue** (`official-clear-blue`), **茶绿 / Tea Green**
+(`official-tea-green`) and **Patina** (`official-patina`) are plain light/dark
+palettes. They use no wallpaper, sky, font or radius overrides. They are opt-in;
+an empty `desktop.theme_pack` still selects the unchanged default.
 
 Foundation palettes share the default reading
 surface and respect the reader's size, weight and contrast preferences.
@@ -129,6 +144,51 @@ The current `background` block controls `focusX`, `focusY`, `safeArea`
 
 Use a low task opacity so the image does not compete with a transcript.
 Check your image licence and avoid including workspace screenshots or secrets.
+
+### Backdrop surface opacity
+
+`background.surfaceOpacity` optionally sets each shell surface's background
+alpha over a backdrop, independently for light and dark:
+
+```json
+"background": {
+  "surfaceOpacity": {
+    "dark": { "nav": 0.45, "rail": 0.45, "chrome": 0.80, "side": 0.80, "compose": 0.88 },
+    "light": { "nav": 0.60, "rail": 0.60, "chrome": 0.86, "side": 0.86, "compose": 0.88 }
+  }
+}
+```
+
+| Surface key | Selector | Colour mixed with transparency |
+| --- | --- | --- |
+| `nav` | `.nav` (icon navigation) | `--page` |
+| `rail` | `.rail` (sessions) | `--page` |
+| `chrome` | `.chrome` (top bar) | `--page` |
+| `side` | `.side` (legacy details) | `--page` |
+| `compose` | `.compose` (composer card) | `--raised` |
+
+This takes effect only with `data-bg`, from a sky or background image.
+Blur, transcript backing and text shadows do not change.
+There is no scalar shorthand or new appearance control.
+
+Omitted values retain the current stylesheet paint; older packs look unchanged.
+
+| Surface | Current Studio default | Base layout fallback |
+| --- | --- | --- |
+| Navigation | 0.62 | 0.62 |
+| Sessions/top bar | 0.80 dark; 0.86 light | 0.62 |
+| Composer | 0.88 | 0.80 |
+| Legacy details | Opaque light overlay/dark surface | 0.62 |
+
+The current dock does not mount the legacy `.side` selector.
+
+- Numbers are clamped to 0–1; zero means fully transparent.
+- Unknown schemes/surfaces are dropped with theme warnings, also in plugin diagnostics.
+- Null means omitted. Wrong types fail manifest decoding.
+- Switching scheme/pack, clearing the pack, or removing the backdrop clears old values.
+
+Check ordinary and muted text over your image in both schemes and at phone width.
+
 
 ### Transcript text glow
 

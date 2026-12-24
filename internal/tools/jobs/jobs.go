@@ -19,7 +19,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -120,8 +119,9 @@ type Job struct {
 	done        chan struct{}
 	stalled     bool
 
-	watches  []*outputWatch
-	artifact jobArtifact
+	watches      []*outputWatch
+	artifact     jobArtifact
+	finalization *jobFinalizers
 
 	evidence          evidence.ChildEvidenceSummary
 	evidenceCommitted bool
@@ -186,16 +186,6 @@ func WithStalledWarningAfter(d time.Duration) Option {
 	return func(m *Manager) {
 		if d > 0 {
 			m.stalledWarning = d
-		}
-	}
-}
-
-// WithTeardownGrace overrides the Close/destroy grace window. Tests can set a
-// short value; production uses DefaultTeardownGrace.
-func WithTeardownGrace(d time.Duration) Option {
-	return func(m *Manager) {
-		if d >= 0 {
-			m.teardownGrace = d
 		}
 	}
 }
@@ -345,7 +335,7 @@ func validatePathSegment(name, field string) error {
 // artifact was created. The job is observable to Wait / list calls as Failed
 // with the validation error recorded in artifactErr, and no run goroutine is
 // started so the manager's wg is unaffected.
-func (m *Manager) startInvalid(parentSession, kind, label string, validationErr error) *Job {
+func (m *Manager) startInvalid(parentSession, kind, label string, validationErr error, opts ...StartOption) *Job {
 	finishedAt := nowMs()
 	m.mu.Lock()
 	m.seq++
@@ -355,19 +345,19 @@ func (m *Manager) startInvalid(parentSession, kind, label string, validationErr 
 		Kind:        kind,
 		Label:       label,
 		SessionID:   parentSession,
-		status:      Failed,
+		status:      Running,
 		times:       jobTimes{started: finishedAt, activity: finishedAt, finished: finishedAt},
 		runReturned: true,
 		cancel:      func() {},
 		done:        make(chan struct{}),
 		artifact:    jobArtifact{complete: false, err: validationErr.Error()},
 	}
+	applyOptions(j, opts)
 	key := jobKey(parentSession, id)
 	m.jobs[key] = j
 	m.order = append(m.order, key)
 	m.mu.Unlock()
-	close(j.done)
-	m.publishCompletion(m.recordCompletion(parentSession, id, kind, label, "", Failed, validationErr))
+	m.finishUninvokedJob(j, Failed, validationErr)
 	return j
 }
 
@@ -377,10 +367,10 @@ func (m *Manager) StartForSession(parentSession, kind, label string, run func(ct
 	parentSession = strings.TrimSpace(parentSession)
 	kind = strings.TrimSpace(kind)
 	if err := validatePathSegment(parentSession, "parentSession"); err != nil {
-		return m.startInvalid(parentSession, kind, label, err)
+		return m.startInvalid(parentSession, kind, label, err, opts...)
 	}
 	if err := validatePathSegment(kind, "kind"); err != nil {
-		return m.startInvalid(parentSession, kind, label, err)
+		return m.startInvalid(parentSession, kind, label, err, opts...)
 	}
 	m.mu.Lock()
 	m.seq++
@@ -412,96 +402,15 @@ func (m *Manager) StartForSession(parentSession, kind, label string, run func(ct
 		j.artifact.err = err.Error()
 	}
 	j.mu.Unlock()
-	m.emitIfActive(parentSession, event.Event{Kind: event.Notice, Level: event.LevelInfo, Text: startedText(kind, id, label)})
+	m.emitIfActive(parentSession, event.Event{Kind: event.Notice, Level: event.LevelInfo, Code: event.NoticeCodeJobStarted,
+		Text: startedText(kind, id, label), Detail: event.JobNotice{Kind: kind, ID: id, Label: label}.Encode()})
 
 	if !nilutil.IsNil(m.taskRecorder) {
 		m.taskRecorder.RecordStart(id, kind, label)
 	}
 
-	m.wg.Add(1)
-	if m.stalledWarning > 0 {
-		m.wg.Add(1)
-		go m.monitorStalled(parentSession, j)
-	}
-	go func() {
-		defer m.wg.Done()
-		result, err := runRecovered(ctx, jobWriter{j}, run)
-		j.mu.Lock()
-		j.runReturned = true
-		j.mu.Unlock()
-
-		var st Status
-		switch {
-		case ctx.Err() != nil:
-			st = m.cancelledStatus()
-		case err != nil:
-			st = Failed
-			if result == "" {
-				result = err.Error()
-			}
-		default:
-			st = Done
-		}
-		finishedAt := nowMs()
-		if result != "" {
-			j.mu.Lock()
-			if j.artifact.open() {
-				j.artifact.writeString(result)
-			} else {
-				j.result = result
-			}
-			j.tail = appendTail(j.tail, []byte(result), defaultTailBytes)
-			j.mu.Unlock()
-		}
-		targetDir := m.artifactTargetDirForJob(j)
-		j.mu.Lock()
-		j.artifact.close()
-		if j.artifact.err != "" {
-			j.artifact.complete = false
-		}
-		j.times.finished = finishedAt
-		if targetDir != "" {
-			if moveErr := j.moveArtifactToDirLocked(targetDir); moveErr != nil {
-				j.noteArtifactErr("migration: " + moveErr.Error())
-			}
-		}
-		metaErr := m.writeJobMetaLocked(j, st)
-		if metaErr != nil {
-			j.noteArtifactErr("metadata: " + metaErr.Error())
-		}
-		resultRef := j.artifactRefLocked()
-		j.mu.Unlock()
-		// Queue the drain note (and emit the closing Notice) BEFORE publishing the
-		// terminal status. Wait(nil)/resolve only block on Running jobs, so if the
-		// status flipped to terminal before the note was queued, a Wait could observe
-		// completion, skip j.done, and DrainCompletedNote would race ahead of the
-		// bookkeeping (the TestDrainMultiple -race flake). Recording first makes an
-		// observed terminal status imply the note is already queued.
-		ev := m.recordCompletion(parentSession, id, kind, label, resultRef, st, err)
-
-		j.mu.Lock()
-		if j.status != Killed && j.status != Interrupted { // a status published on cancel stands
-			j.status = st
-		}
-		if j.artifact.path != "" && j.artifact.complete {
-			j.result = ""
-			j.tail = nil
-		}
-		j.mu.Unlock()
-		close(j.done)
-		// Only now would a woken turn's first question get "terminal".
-		m.publishCompletion(ev)
-	}()
+	m.launchJob(ctx, j, run)
 	return j
-}
-
-func runRecovered(ctx context.Context, out io.Writer, run func(context.Context, io.Writer) (string, error)) (result string, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("internal error: panic: %v\n%s", r, debug.Stack())
-		}
-	}()
-	return run(ctx, out)
 }
 
 func (m *Manager) openArtifactLocked(parentSession, id string) (logPath, metaPath string, file *os.File, artifactErr string) {
@@ -702,8 +611,9 @@ func (m *Manager) monitorStalled(parentSession string, j *Job) {
 			idle := time.Since(time.UnixMilli(j.times.activity))
 			if idle >= m.stalledWarning && !j.stalled {
 				j.stalled = true
+				steps := j.times.steps
 				j.mu.Unlock()
-				m.recordStalled(parentSession, j.ID, j.Kind, j.Label)
+				m.recordStalled(parentSession, j.ID, j.Kind, j.Label, steps)
 				return
 			}
 			wait := m.stalledWarning - idle
@@ -716,21 +626,30 @@ func (m *Manager) monitorStalled(parentSession string, j *Job) {
 	}
 }
 
-func (m *Manager) recordStalled(parentSession, id, kind, label string) {
+// recordStalled reports a job that has gone quiet. steps says how much work it
+// had reported by then: a job with steps and no recent activity is waiting on
+// something, while one with none never got going, and the two need different
+// answers from the reader.
+func (m *Manager) recordStalled(parentSession, id, kind, label string, steps int64) {
 	tag := id
 	if label != "" {
 		tag = fmt.Sprintf("%s (%s)", id, label)
 	}
 	parentSession = strings.TrimSpace(parentSession)
+	quiet := m.stalledWarning.Round(time.Second)
+	// What went quiet is two different things: a job that reported work and
+	// stopped is waiting on something, while one that never reported may simply
+	// be writing to a file rather than its own streams.
+	work := "no progress has been reported, so it may be writing elsewhere rather than stuck"
+	if steps > 0 {
+		work = fmt.Sprintf("%d step(s) were reported before it went quiet, so it may be waiting on something", steps)
+	}
 	m.mu.Lock()
 	if parentSession != "" && m.destroying[parentSession] {
 		m.mu.Unlock()
 		return
 	}
-	// What is true, not what it looks like: silence on a job's own streams is
-	// also what a task redirecting into a file looks like, and calling that
-	// stalled sends the reader after the wrong thing.
-	text := fmt.Sprintf("%s has written nothing to its own output for %s — it may be writing to a file instead, or it may be stuck. Check with wait or bash_output, or stop it with kill_shell.", tag, m.stalledWarning.Round(time.Second))
+	text := fmt.Sprintf("%s has been inactive for %s — %s. It may be waiting on something, or it may be stuck. Check with wait or bash_output, or stop it with kill_shell.", tag, quiet, work)
 	m.completed = append(m.completed, completion{sessionID: parentSession, text: text})
 	active := m.active
 	shouldEmit := active == "" || parentSession == "" || active == parentSession
@@ -740,8 +659,8 @@ func (m *Manager) recordStalled(parentSession, id, kind, label string) {
 			Kind:   event.Notice,
 			Level:  event.LevelWarn,
 			Code:   event.NoticeCodeJobStalled,
-			Text:   fmt.Sprintf("background %s %s has written nothing to its own output for %s — it may be writing to a file, or stuck; check with wait/bash_output or stop with kill_shell", kind, id, m.stalledWarning.Round(time.Second)),
-			Detail: event.JobNotice{Kind: kind, ID: id, Label: label, QuietSeconds: int(m.stalledWarning / time.Second)}.Encode(),
+			Text:   fmt.Sprintf("background %s %s has been inactive for %s — %s; check with wait/bash_output or stop with kill_shell", kind, id, quiet, work),
+			Detail: event.JobNotice{Kind: kind, ID: id, Label: label, QuietSeconds: int(m.stalledWarning / time.Second), Steps: int(steps)}.Encode(),
 		})
 	}
 }
@@ -1561,7 +1480,9 @@ func (m *Manager) Close() {
 // persistent cleanup, but still needs the manager's root context and temporary
 // artifact root released eventually.
 func (m *Manager) CloseAsync() {
+	m.mu.Lock()
 	m.cancel()
+	m.mu.Unlock()
 	go func() {
 		m.wg.Wait()
 		m.releaseOwner()
@@ -1572,7 +1493,9 @@ func (m *Manager) CloseAsync() {
 // CloseWithGrace is Close with an explicit wait window, used by tests and
 // callers that need to surface non-cooperative jobs.
 func (m *Manager) CloseWithGrace(grace time.Duration) TeardownResult {
+	m.mu.Lock()
 	m.cancel()
+	m.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()
@@ -1758,19 +1681,6 @@ func WithSession(ctx context.Context, parentSession string) context.Context {
 func SessionFromContext(ctx context.Context) string {
 	session, _ := ctx.Value(sessionCtxKey{}).(string)
 	return strings.TrimSpace(session)
-}
-
-// PublishEvidence attaches a background agent's host-observed receipts to its
-// job. The receipts stay independent of the parent turn ledger until the
-// parent collects the terminal result with wait or bash_output.
-func PublishEvidence(ctx context.Context, summary evidence.ChildEvidenceSummary) {
-	j, _ := ctx.Value(jobCtxKey{}).(*Job)
-	if j == nil || len(summary.Receipts) == 0 {
-		return
-	}
-	j.mu.Lock()
-	j.evidence.Receipts = append(j.evidence.Receipts, summary.Receipts...)
-	j.mu.Unlock()
 }
 
 // LeaseEvidenceForSession returns a copy of a terminal job's evidence without

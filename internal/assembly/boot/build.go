@@ -12,18 +12,21 @@ import (
 	"time"
 
 	"reasonix/internal/base/netclient"
+	"reasonix/internal/base/netdns"
 	"reasonix/internal/base/secrets"
+	"reasonix/internal/contract/agentcomposition"
 	"reasonix/internal/contract/config"
 	"reasonix/internal/contract/event"
+	"reasonix/internal/contract/pricing"
 	"reasonix/internal/contract/provider"
 	"reasonix/internal/contract/tool"
 	"reasonix/internal/ext/command"
 	"reasonix/internal/ext/extension"
 	"reasonix/internal/ext/extension/sidecar"
 	"reasonix/internal/ext/hook"
-	"reasonix/internal/ext/mcplaunch"
 	"reasonix/internal/ext/plugin"
 	"reasonix/internal/ext/pluginspec"
+	"reasonix/internal/model/billing"
 	"reasonix/internal/platform/browser"
 	"reasonix/internal/platform/gitcmd"
 	"reasonix/internal/platform/lsp"
@@ -40,33 +43,33 @@ import (
 // builder carries one build's state from stage to stage. Each stage reads
 // what the earlier ones settled and adds its own; none reaches back.
 type builder struct {
-	ctx              context.Context
-	closeLifetime    context.CancelFunc
-	opts             Options
-	timer            *phaseTimer
-	owner            *extension.RuntimeOwner
-	fileWriteReceipt func(path string, hadPrior bool, prior []byte)
-	stderr           io.Writer
-	trace            *otlp.Exporter
-	root             string
-	repo             gitcmd.Repo // root's git identity, settled in load
-	roots            config.Roots
-	cfg              *config.Config
-	sink             event.Sink
-	quoteContext     *event.QuoteContext
-	proxy            netclient.ProxySpec
-	ext              *extensionStage
-	pendingMgr       *sidecar.Manager // sidecars no RuntimeSet owns yet
-	providers        providerStage
-	model            modelSelection
-	keep             agent.KeepPolicy
-	session          sessionRuntime
-	balanceClient    *http.Client
-	keyedClient      *http.Client // carries provider keys; refuses cross-origin redirects
-	execProv         provider.Provider
-	shell            sandbox.Shell
-	prompt           promptAssembly
-	additionalDirs   []string
+	compositionBinding func(agentcomposition.Version, string) *agentcomposition.Binding
+	ctx                context.Context
+	closeLifetime      context.CancelFunc
+	opts               Options
+	timer              *phaseTimer
+	owner              *extension.RuntimeOwner
+	fileWriteReceipt   func(path string, hadPrior bool, prior []byte)
+	stderr             io.Writer
+	trace              *otlp.Exporter
+	root               string
+	repo               gitcmd.Repo // root's git identity, settled in load
+	roots              config.Roots
+	cfg                *config.Config
+	sink               event.Sink
+	quoteContext       *event.QuoteContext
+	proxy              netclient.ProxySpec
+	ext                *extensionStage
+	pendingMgr         *sidecar.Manager // sidecars no RuntimeSet owns yet
+	providers          providerStage
+	model              modelSelection
+	session            sessionRuntime
+	balanceClient      *http.Client
+	keyedClient        *http.Client // carries provider keys; refuses cross-origin redirects
+	execProv           provider.Provider
+	shell              sandbox.Shell
+	prompt             promptAssembly
+	additionalDirs     []string
 
 	tools   toolStage
 	cleanup func()
@@ -94,13 +97,11 @@ type toolStage struct {
 	hookRunner  *hook.Runner
 	roles       roleWiring
 	sub         subagentConfig
-	taskTool    *delegation.TaskTool
+	runner      *delegation.Runner
 	skillRun    *skillSubagents
 	runners     skillRunners
 	cmds        []command.Command
 	caps        *capabilitySurface
-	candidates  *candidateApproval // nil unless best_of_n is offered
-	isolation   *isolationWiring   // nil unless worktree isolation is offered
 	// mcpSchemaKnown names the configured servers whose tools were known at
 	// registration, the only ones an always-load can show this session.
 	mcpSchemaKnown map[string]bool
@@ -111,7 +112,11 @@ type toolStage struct {
 // objects it just assembled. The controller owns plugin subprocesses until
 // Controller.Close releases them.
 func build(ctx context.Context, opts Options) (*BuildResult, error) {
-	b := &builder{timer: newPhaseTimer()}
+	b := &builder{timer: newPhaseTimer(), compositionBinding: newLiveCompositionBinding}
+	return b.build(ctx, opts)
+}
+
+func (b *builder) build(ctx context.Context, opts Options) (*BuildResult, error) {
 	opts = observeOverrides(opts)
 	b.timer.observe = opts.OnPhase
 	// The runtime outlives the request that built it (Studio opens a pane with
@@ -121,9 +126,15 @@ func build(ctx context.Context, opts Options) (*BuildResult, error) {
 	b.ctx, b.opts, b.owner, b.fileWriteReceipt = bindRuntimeOwner(life, opts)
 	defer b.retireUnownedSidecars()
 	delivered := false
+	var constructed *control.Controller
 	defer func() {
 		if !delivered {
 			closeLifetime()
+			if constructed != nil {
+				constructed.ReleaseResources()
+			} else {
+				b.discardBuildResources()
+			}
 		}
 	}()
 	if b.owner.Notices != nil && b.opts.Sink != nil {
@@ -137,12 +148,14 @@ func build(ctx context.Context, opts Options) (*BuildResult, error) {
 	if err := b.wireTools(); err != nil {
 		return nil, err
 	}
+	if err := b.bindCompositionMCPContracts(ctx); err != nil {
+		return nil, err
+	}
 	ctrl, err := b.controller()
 	if err != nil {
 		return nil, err
 	}
-	b.tools.candidates.bind(ctrl)
-	b.tools.isolation.bind(ctrl)
+	constructed = ctrl
 	res, err := b.freeze(ctrl)
 	if err == nil {
 		if cancelErr := detach(); cancelErr != nil {
@@ -200,7 +213,16 @@ func (b *builder) load() error {
 	if b.cfg, err = b.loadConfig(); err != nil {
 		return err
 	}
+	if err := b.prepareComposition(); err != nil {
+		return err
+	}
+	opts = b.opts
 	cfg := b.cfg
+	// Name resolution is settled before anything opens a socket, and here rather
+	// than in an `init` because the setting lives in the config. Empty leaves the
+	// resolver as it was; the proxy rides along because a DoH query is HTTPS.
+	proxyForDNS, _ := netclient.ProxyFunc(cfg.NetworkProxySpec())
+	netdns.InstallConfigured(cfg.NetworkDNS(), cfg.NetworkDoH(), proxyForDNS)
 	migrations.deepSeekErr = deepSeekProtocolMigrationNoticeError(handleConfigLoadWarnings(opts, cfg, b.stderr), migrations.deepSeekErr)
 	// [secrets] is user-global, so arming these package globals before any
 	// subprocess can spawn is correct for every concurrent workspace.
@@ -231,7 +253,6 @@ func (b *builder) load() error {
 	if b.model, err = selectModel(opts, cfg, b.providers.extension); err != nil {
 		return err
 	}
-	b.keep = agentKeepPolicy(cfg.Agent.Keep)
 
 	migrations.report(b.sink, cfg)
 	b.timer.mark("config")
@@ -260,7 +281,8 @@ func (b *builder) load() error {
 	if opts.resolvedShell != nil {
 		b.shell = *opts.resolvedShell
 	} else {
-		b.shell = resolveShellWithNotice(opts, cfg.Tools.Shell.Prefer, cfg.Tools.Shell.Path, cfg.Tools.Shell.Args, b.stderr, b.sink)
+		confine := sandbox.BashConfine(effectiveBashMode(opts, cfg), opts.roots().SandboxDir())
+		b.shell = resolveShellWithNotice(opts, cfg.Tools.Shell.Prefer, cfg.Tools.Shell.Path, cfg.Tools.Shell.Args, confine, b.stderr, b.sink)
 	}
 	// Record the resolved interpreter for diagnostics, staying at Debug because
 	// headless `run` must leave stderr empty unless --debug is passed. A launch
@@ -268,15 +290,18 @@ func (b *builder) load() error {
 	b.timer.mark("shell")
 	slog.Debug("boot: shell tool interpreter resolved", "kind", b.shell.Kind.String(), "path", b.shell.Path, "prefer", cfg.Tools.Shell.Prefer)
 	b.prompt, err = buildPromptAssembly(b.ctx, opts, cfg, b.root, b.shell, b.sink, b.timer)
+	if err == nil {
+		err = b.bindCompositionSkills()
+	}
 	return err
 }
 
 // resolveShellWithNotice keeps shell-discovery warnings on stderr for CLI
 // diagnostics and also reports them through the boot sink, where the settings
 // surface can show which interpreter actually runs.
-func resolveShellWithNotice(opts Options, prefer, path string, args []string, stderr io.Writer, sink event.Sink) sandbox.Shell {
+func resolveShellWithNotice(opts Options, prefer, path string, args []string, confine func(string) bool, stderr io.Writer, sink event.Sink) sandbox.Shell {
 	var warnings strings.Builder
-	d := sandbox.ShellDiscovery{Prefer: prefer, Path: path, Args: args, Warn: io.MultiWriter(stderr, &warnings), ProofDir: opts.roots().CacheDir()}
+	d := sandbox.ShellDiscovery{Prefer: prefer, Path: path, Args: args, Confine: confine, Warn: io.MultiWriter(stderr, &warnings), ProofDir: opts.roots().CacheDir()}
 	if opts.tuneShell != nil {
 		opts.tuneShell(&d)
 	}
@@ -342,6 +367,7 @@ func (b *builder) wireTools() error {
 	// The full inventory registers for use_capability; the provider-visible surface narrows later.
 	addBuiltins(t.reg, cfg.Tools.Enabled, env.writeRoots, env.bash, env.bashTimeout, env.search, b.stderr, root, b.proxy, env.forbidReadRoots, env.readRoots, env.readPaths, env.sessionGuard, env.managedConfig, opts.FileOverlay, opts.TerminalRunner, env.sessionTemp, b.fileWriteReceipt)
 	addViewImage(t.reg, cfg, b.model.entry, env, root)
+	addPresentFiles(t.reg, cfg, env, root)
 	bindFileViews(t.reg, cfg.Tools.ChangedFilesProtected())
 	t.peerLink, t.peerTools = peerTools(t.reg, cfg)
 	t.settingLink = addSettingTool(t.reg, cfg)
@@ -349,11 +375,12 @@ func (b *builder) wireTools() error {
 	addAdvisor(t.reg, cfg, b.proxy, b.sink)
 	addWebSearch(t.reg, cfg, b.proxy, b.sink)
 	addFetchChain(t.reg, cfg, b.proxy, b.sink)
-	b.addBestOf()
 	if cfg.Agent.CodeMode {
 		t.reg.Add(script.New())
 	}
-	b.wireMCP()
+	if err := b.wireMCP(); err != nil {
+		return err
+	}
 	t.browser = bindMachineTools(t.reg, cfg, root, opts.BrowserSession, opts.ComputerDriver)
 	b.timer.mark("mcp")
 
@@ -372,12 +399,16 @@ func (b *builder) wireTools() error {
 	mediaAsk := askWithUnsandboxedMedia(cfg.Permissions.Allow, cfg.Permissions.Ask, cfg.Permissions.Deny, env.bash.Enforce() && sandbox.AvailableFor(env.bash))
 	t.policy = permission.New(cfg.Permissions.Mode, cfg.Permissions.Allow, mediaAsk, cfg.Permissions.Deny).
 		WithAllowDynamicBashFallback(cfg.Permissions.AllowDynamicBash).
+		WithAskOnOrigin(cfg.Permissions.AskOnExternalOrigin).
 		WithSessionAllow(opts.PermissionAllow)
 	t.gate = control.NewSharedHeadlessGate(t.policy, opts.HeadlessApprovalMode)
-	t.hooks, t.hookRunner = loadHooks(opts, b.roots, root, b.shell, b.sink)
+	t.hooks, t.hookRunner, err = loadHooks(opts, b.roots, root, b.shell, b.sink)
+	if err != nil {
+		return err
+	}
 
 	t.roles = roleWiring{cfg: cfg, roots: b.roots, resolver: b.providers.effective, extension: b.providers.extension,
-		proxy: b.proxy, sink: b.sink, gate: t.gate, reg: t.reg, keep: b.keep, hooks: t.hookRunner, checkTargetAccess: t.env.targetAccessCheck()}
+		proxy: b.proxy, sink: b.sink, gate: t.gate, reg: t.reg, hooks: t.hookRunner, checkTargetAccess: t.env.targetAccessCheck()}
 	t.sub = newSubagentConfig(opts, cfg, b.model.entry, b.model.name, b.providers.effective, b.proxy, b.prompt.skillStore)
 	if t.sub.inheritedEffortDropped {
 		report(b.sink, event.Event{
@@ -387,11 +418,10 @@ func (b *builder) wireTools() error {
 			Detail: fmt.Sprintf("Inherited subagent effort %q is not supported by the current execution model %q; subagents that follow it will use the provider/model default effort. The persisted setting was not changed.", firstNonEmpty(cfg.Agent.RoleEfforts["subagent"], cfg.Agent.SubagentEffort), b.model.ref),
 		})
 	}
-	t.taskTool, t.skillRun = t.roles.delegation(delegationInputs{opts: opts, sub: t.sub, exec: b.execProv, entry: b.model.entry,
+	t.runner, t.skillRun = t.roles.delegation(delegationInputs{opts: opts, sub: t.sub, exec: b.execProv, entry: b.model.entry,
 		modelName: b.model.name, root: root, maxSteps: t.maxSteps, delivery: b.model.delivery, store: subagentStore,
 		session: b.session, bashEnforced: env.bash.Enforce, extraRoots: b.workspaceExtraRoots(), childTools: childViewImage(cfg, env, root)})
-	b.addIsolation()
-	registerSessionTools(t.reg, opts.Ablation, b.roots, b.session.dir, b.prompt.memory.Store)
+	registerSessionTools(t.reg, opts.Ablation, b.roots, b.session.dir, b.prompt.memory.Store, b.cfg.MemoryProactive())
 	if opts.NativeSurfaces {
 		t.reg.Add(agent.NewRenderSurfaceTool())
 	}
@@ -399,59 +429,29 @@ func (b *builder) wireTools() error {
 	t.runners = skillRunners{readOnly: t.skillRun.runReadOnly, run: t.skillRun.run, profile: skillProfile(cfg, t.sub.inheritedFor)}
 	t.cmds = loadCommands(opts, root)
 	addInstallSourceTool(b.ctx, t.reg, t.host, root, b.balanceClient, t.specOptions, opts.Stderr)
-	registerSkillTools(t.reg, opts.Ablation, b.prompt.skillStore, b.prompt.implicitSkills, t.runners, t.cmds)
+	var liveCommands func() []command.Command
+	if opts.Composition.Live() {
+		liveCommands = func() []command.Command { return loadCommands(opts, root) }
+	}
+	registerSkillTools(t.reg, opts.Ablation, b.prompt.skillStore, b.prompt.implicitSkills, t.runners, t.cmds, liveCommands)
 
-	t.caps = newCapabilitySurface(b.ctx, cfg, root, t.specOptions, t.host, t.reg, b.prompt.skillStore, b.model.profile, t.mcp.enabled)
+	t.caps = newCapabilitySurface(b.ctx, cfg, root, t.specOptions, t.host, t.reg, b.prompt.skillStore, b.model.profile, t.mcp.enabled, t.mcp.extra...)
+	if opts.Composition.Live() {
+		t.caps.runtime.ConfigureComposition(opts.Composition.Resolved)
+		t.caps.runtime.ConfigureInventorySource(b.liveMCPInventory())
+		t.reg.BindMCPRuntime(t.caps.runtime.BindRegisteredTool)
+	}
+	if _, ok := t.reg.Get(plugin.ResourceReadToolName); ok {
+		t.reg.Add(t.caps.runtime.ResourceReadTool())
+	}
 	t.skillRun.capRuntime = t.caps.runtime
 	addExtensionTools(t.reg, b.ext.mgr, b.ext.warn)
+	if opts.Composition.Live() {
+		t.caps.refresh = func() { addExtensionTools(t.reg, b.ext.mgr, b.ext.warn) }
+	}
 	t.reg.Add(t.caps.proxy)
 	gateSkillsOnCatalog(b.prompt.skillStore, t.caps.catalog)
 	return nil
-}
-
-// wireMCP registers the MCP servers and LSP tools and chains their shutdown
-// into the controller's cleanup. A caller-supplied shared host lets
-// controllers for one workspace reuse running MCP processes; its owner closes it.
-func (b *builder) wireMCP() {
-	opts, cfg, root, t := b.opts, b.cfg, b.root, &b.tools
-	t.host = opts.SharedHost
-	if t.host == nil {
-		t.host = plugin.NewHost()
-	}
-	// A lazy server connects in the background; without a status sink every
-	// status view keeps showing what it saw at boot.
-	t.host.SetStatusSink(opts.Sink)
-	t.specOptions = pluginspec.Options{
-		DefaultStartupTimeout: time.Duration(cfg.MCPStartupTimeoutSeconds()) * time.Second,
-		DefaultCallTimeout:    time.Duration(cfg.MCPCallTimeoutSeconds()) * time.Second,
-		LaunchManager:         mcplaunch.ForWorkspace(b.roots.Home(), root),
-		ConfigSource:          "workspace_config",
-		StateHome:             b.roots.Home(),
-		WriterRoots:           t.env.writeRoots,
-		WritableRoots:         t.env.writeRoots,
-		ForbidReadRoots:       t.env.forbidReadRoots,
-		Network:               t.env.network,
-		PackageOwners:         pluginspec.PackageOwners(cfg),
-		OAuthHTTPClient:       b.balanceClient,
-	}
-	t.mcp = resolveMCPSpecs(opts, cfg, root, t.specOptions)
-	reportProjectMCPAwaitingApproval(b.sink, cfg, root)
-	t.configSpecs, t.mcpSchemaKnown = registerMCPTools(b.ctx, t.host, t.reg, t.mcp, b.sink)
-	registerResourceTool(t.host, t.reg, cfg, t.mcp)
-	b.cleanup = t.host.Close
-	if opts.SharedHost != nil {
-		b.cleanup = func() {}
-	}
-	// The LSP manager is session-scoped: its servers stop with the controller.
-	if t.lsp = registerLSP(t.reg, cfg, root); t.lsp != nil {
-		prev, mgr := b.cleanup, t.lsp
-		b.cleanup = func() { prev(); mgr.Close() }
-	}
-	if proxy := t.env.egress; proxy != nil {
-		prev := b.cleanup
-		b.cleanup = func() { prev(); _ = proxy.Close() }
-	}
-	b.cleanup = closeAfter(b.cleanup, b.trace)
 }
 
 // controller builds the executor, the optional planner around it, and the
@@ -470,26 +470,31 @@ func (b *builder) controller() (*control.Controller, error) {
 	}
 	reportDormantPermissionRules(b.sink, b.cfg, ctrl)
 	b.ext.publish(ctrl)
-	// Task and fleet sub-agents share the root agent's recovery checkpoint.
-	if t.taskTool != nil {
-		if g := ctrl.Executor(); g != nil {
-			t.taskTool.WithRecoveryGate(g.RecoveryGate())
-		}
-	}
 	if t.caps.runtime != nil {
 		ctrl.SetCapabilityProxyTools(t.caps.runtime.ConnectedProxyTools)
 	}
-	// The task tool was built before the capability runtime existed.
-	if t.taskTool != nil && t.caps.runtime != nil {
-		t.taskTool.WithCapabilityRuntime(t.caps.runtime)
+	if t.caps.runtime != nil {
+		t.runner.SetCapabilityRuntime(t.caps.runtime)
 	}
 	router := t.roles.semanticRouter(t.sub, b.execProv, b.model.ref, b.model.entry.Price, t.caps.audit)
 	ctrl.WireCapabilityRouting(b.cfg.Plugins, t.caps.specs, router, t.caps.audit)
 	ctrl.SetCapabilityProxyRouting(true)
+	reportKeptTools(b.sink, t.reg.DisableTools(b.cfg.DisabledTools()))
 	// Every role setting sees one provider-visible surface, fixed before the
 	// snapshot freezes registry schemas for cache diagnostics.
 	if b.opts.Observe == nil {
-		applyUnifiedProviderToolSurface(t.reg, b.opts.GoalTurnsUnreachable, b.opts.Ablation, pinnedMCPServers(t.mcp.alwaysLoad, t.mcpSchemaKnown))
+		pinned := pinnedMCPServers(t.mcp.alwaysLoad, t.mcpSchemaKnown)
+		if b.opts.Composition.Live() {
+			pinned = nil
+		}
+		applyUnifiedProviderToolSurface(t.reg, b.opts.GoalTurnsUnreachable, b.opts.Ablation, pinned)
+	}
+	if binding := b.opts.Composition; binding != nil {
+		if binding.Digest != "" {
+			t.reg.SetProviderVisibleTools(binding.ToolSurface)
+		} else if !binding.Live() && binding.Version.Definition.Tools.Mode == "select" {
+			t.reg.SetProviderVisibleTools(nil)
+		}
 	}
 	return ctrl, nil
 }
@@ -501,7 +506,6 @@ func (b *builder) executor() *agent.Agent {
 		MaxSteps:       t.maxSteps,
 		MaxStepsKey:    b.opts.MaxStepsKey,
 		Temperature:    cfg.Agent.Temperature,
-		TaskBudget:     taskBudgetFromConfig(cfg),
 		ProgressWatch:  control.ProgressWatchFromConfig(cfg),
 		Pricing:        entry.Price,
 		ModelRef:       b.model.ref,
@@ -515,28 +519,22 @@ func (b *builder) executor() *agent.Agent {
 		// Reserving writes at the executor entry covers every writer, late MCP
 		// adds included, without wrapping tool schemas.
 		WriteScheduler:     t.sub.scheduler,
-		WriteWorkspaceRoot: b.root, ExtraWorkspaceRoots: b.workspaceExtraRoots(), WorkspaceScanLimit: b.opts.WorkspaceScanLimit, WorkspaceVCS: b.prompt.workspaceVCS, RenderRoot: renderRoot(t.browser, entry, b.root),
+		WriteWorkspaceRoot: b.root, ExtraWorkspaceRoots: b.workspaceExtraRoots(), WorkspaceScanLimit: b.opts.WorkspaceScanLimit, WorkspaceVCS: b.prompt.workspaceVCS, WorkspaceUnversioned: b.prompt.workspaceVCS == "", RenderRoot: renderRoot(t.browser, entry, b.root),
 		ProjectChecks: b.prompt.projectChecks, ProjectSensitivePaths: b.prompt.sensitivePaths,
-		EvidenceSeal:                 t.env.evidenceSeal,
-		AgentPreset:                  b.model.preset,
-		DeliveryProfile:              b.model.delivery,
-		WaiveOwedChecks:              cfg.HostVerificationOff(),
-		Ablation:                     b.opts.Ablation,
-		WorkspaceLease:               b.session.lease,
-		CapabilityLedger:             t.caps.ledger,
-		CapabilityAudit:              t.caps.audit,
-		ContextWindow:                entry.ContextWindow,
-		CompactRatio:                 cfg.Agent.CompactRatio,
-		ContextEditing:               cfg.Agent.ContextEditing,
-		RecentKeep:                   cfg.Agent.RecentKeep,
-		CompactionBudgets:            compactionBudgets(cfg),
-		ArchiveDir:                   b.roots.ArchiveDir(),
-		KeepPolicy:                   b.keep,
-		ReasoningLanguage:            cfg.ReasoningLanguage(),
-		SubagentDepth:                0,
-		MaxSubagentDepth:             t.sub.maxDepth,
-		ProviderRetries:              agent.ProviderRetriesFromConfig(cfg.Agent.MaxProviderRetries),
-		MissingReasoningWarnStateDir: b.roots.MissingReasoningWarnStateDir(),
+		AgentPreset:       b.model.preset,
+		DeliveryProfile:   b.model.delivery,
+		Ablation:          b.opts.Ablation,
+		WorkspaceLease:    b.session.lease,
+		CapabilityLedger:  t.caps.ledger,
+		CapabilityAudit:   t.caps.audit,
+		ContextWindow:     entry.ContextWindow,
+		CompactRatio:      cfg.Agent.CompactRatio,
+		CompactionBudgets: compactionBudgets(cfg),
+		ArchiveDir:        b.roots.ArchiveDir(),
+		ReasoningLanguage: cfg.ReasoningLanguage(),
+		SubagentDepth:     0,
+		MaxSubagentDepth:  t.sub.maxDepth,
+		ProviderRetries:   agent.ProviderRetriesFromConfig(cfg.Agent.MaxProviderRetries),
 	}, b.sink)
 	ag.SetNativeVideo(nativeVideoSource(entry, cfg))
 	return ag
@@ -559,7 +557,6 @@ func (b *builder) controllerOptions(runner agent.Runner, executor *agent.Agent, 
 	providerIdentity := ResolveProviderBuildIdentity(entry, b.proxy, nil)
 	return control.Options{
 		Observe:                        b.observeRun(),
-		TaskBudget:                     taskBudgetFromConfig(cfg),
 		GoalTokenBudget:                cfg.Agent.GoalTokenBudget,
 		Runner:                         runner,
 		Executor:                       executor,
@@ -594,7 +591,8 @@ func (b *builder) controllerOptions(runner agent.Runner, executor *agent.Agent, 
 		Memory:                         b.prompt.memory,
 		// Read at Close time: freeze chains the extension runtime set onto it.
 		Cleanup:               func() { defer b.closeLifetime(); b.cleanup() },
-		Balance:               opts.BalanceStore.Cache(b.keyedClient, entry.BalanceURL, entry.APIKey()),
+		Balance:               opts.BalanceStore.Cache(b.keyedClient, entry.BalanceURL, billing.Format(entry.BalanceFormat), entry.APIKey()),
+		Tariff:                func(at time.Time) (pricing.Tariff, bool) { return b.cfg.LiveTariff(b.model.ref, at) },
 		Feedback:              control.FeedbackOptions{Service: feedbackService(b.roots.Home(), b.proxy, opts.AccountsURL), ProviderKind: feedbackProviderKind(entry), Surface: opts.FeedbackSurface},
 		Jobs:                  b.session.jobs,
 		TaskStore:             opts.TaskStore,
@@ -624,7 +622,6 @@ func (b *builder) controllerOptions(runner agent.Runner, executor *agent.Agent, 
 		ResponseLanguage:       cfg.ResponseLanguage(),
 		ReasoningLanguage:      cfg.ReasoningLanguage(),
 		TurnNarration:          cfg.TurnNarration(),
-		DisableColdResumePrune: !cfg.ColdResumePruneEnabled(),
 		EmbeddedDiffDetection:  cfg.EmbeddedDiffDetectionEnabled(),
 		Shell:                  b.shell,
 		ApprovalTimeout:        opts.ApprovalTimeout,
@@ -710,6 +707,11 @@ func (b *builder) freeze(ctrl *control.Controller) (*BuildResult, error) {
 		}
 	}
 	ctrl.SealObserveSurface()
+	ctrl.ConfigureCompositions(b.roots.Home(), nil)
+	if err := b.finishComposition(ctrl, snap); err != nil {
+		ctrl.ReleaseResources()
+		return nil, err
+	}
 	assembly := &ReusedAssembly{
 		SystemPrompt:            b.prompt.prompt,
 		Skills:                  b.prompt.skills,
@@ -721,22 +723,4 @@ func (b *builder) freeze(ctrl *control.Controller) (*BuildResult, error) {
 		ProjectChecks:           b.prompt.projectChecks, ProjectSensitivePaths: b.prompt.sensitivePaths,
 	}
 	return finalizeBuildResult(b.roots, &BuildResult{ComputerDriver: b.opts.ComputerDriver, Controller: ctrl, Snapshot: snap, Runtime: runtimeSet, Owner: b.owner, Extensions: extensionMgr, Dispatcher: dispatcher, ExtensionUI: hub, ProviderResolver: providerResolver, BaseProviderResolver: b.providers.base, Assembly: assembly, Phases: b.timer.done("assemble")}, !b.opts.deferPublish), nil
-}
-
-// clock is the one place the system clock enters the assembly: a host supplies
-// none, a test supplies its own.
-func (b *builder) clock() func() time.Time {
-	if b.opts.clock != nil {
-		return b.opts.clock
-	}
-	return time.Now
-}
-
-// subagentReader hands the controller the store's read side, or nothing when the
-// session has no store, so a nil store never travels as a non-nil interface.
-func subagentReader(s *delegation.SubagentStore) control.SubagentReader {
-	if s == nil {
-		return nil
-	}
-	return s
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,18 +33,31 @@ type SaveResult struct {
 
 type MigrationReport struct {
 	Migrated int
+	// Unreadable names each fact the pass could not read, by basename, sorted.
+	// Those facts were skipped, not deleted.
+	Unreadable []string
 }
 
+// memoryStoreMutationMu serializes mutations inside this process only, and is
+// always taken before the cross-process lock (lockMutations), never after it;
+// other processes are excluded by that lock, so both layers share one order.
 var memoryStoreMutationMu sync.Mutex
 
 func (s Store) MigrateV2() (MigrationReport, error) {
 	return s.MigrateV2WithVersion("dev")
 }
 
-func (s Store) MigrateV2WithVersion(version string) (MigrationReport, error) {
+func (s Store) MigrateV2WithVersion(version string) (report MigrationReport, err error) {
 	memoryStoreMutationMu.Lock()
 	defer memoryStoreMutationMu.Unlock()
-	var report MigrationReport
+	release, err := s.lockMutations()
+	if err != nil {
+		return MigrationReport{}, err
+	}
+	defer release()
+	// The caller receives this report even when a later directory fails, so the
+	// names stay sorted on every return path.
+	defer func() { slices.Sort(report.Unreadable) }()
 	for _, dir := range s.dirs() {
 		if strings.TrimSpace(dir) == "" {
 			continue
@@ -52,11 +66,13 @@ func (s Store) MigrateV2WithVersion(version string) (MigrationReport, error) {
 		if err != nil {
 			return report, err
 		}
-		// A migration rewrites facts and then the index. An unreadable index would
-		// leave those facts out of it permanently, because the next run skips facts
-		// that already carry an id.
+		// A migration rewrites facts and then the index. A deterministic read
+		// fault is republished from the facts instead; a transient one still
+		// returns, because the existing bytes may still be good.
 		if _, err := readIndexIn(dir); err != nil {
-			return report, err
+			if err := s.repairIndexIn(dir, entries, err); err != nil {
+				return report, err
+			}
 		}
 		for _, entry := range entries {
 			if entry.IsDir() || entry.Name() == indexFile || !strings.HasSuffix(entry.Name(), ".md") {
@@ -65,14 +81,17 @@ func (s Store) MigrateV2WithVersion(version string) (MigrationReport, error) {
 			path := filepath.Join(dir, entry.Name())
 			raw, err := os.ReadFile(path)
 			if err != nil {
-				return report, err
+				// A fact this pass cannot read is skipped, not fatal: the rest
+				// of the store still migrates, and the caller learns the name.
+				report.Unreadable = append(report.Unreadable, entry.Name())
+				continue
 			}
 			frontmatter, _ := splitFrontmatter(string(raw))
 			if strings.TrimSpace(frontmatter["id"]) != "" && parsePositiveInt(frontmatter["revision"]) > 0 {
 				// A previous run can have rewritten the fact and then failed to
 				// publish the index, which leaves a migrated fact with a stale
 				// line. Repairing it is what makes the retry converge.
-				if migrated, ok := loadMemory(path); ok {
+				if migrated, ok, readErr := loadMemory(path); readErr == nil && ok {
 					migrated.Name = slug(migrated.Name)
 					if err := reindexIn(dir, migrated.Name, migrated); err != nil {
 						return report, err
@@ -80,8 +99,10 @@ func (s Store) MigrateV2WithVersion(version string) (MigrationReport, error) {
 				}
 				continue
 			}
-			memory, ok := loadMemory(path)
-			if !ok {
+			// Unreadable after a successful raw read is a race; skip the rewrite
+			// and let the next migration pass see the file again.
+			memory, ok, readErr := loadMemory(path)
+			if readErr != nil || !ok {
 				continue
 			}
 			memory.Name = slug(memory.Name)
@@ -130,6 +151,12 @@ func inheritOnUpdate(m Memory, existing Memory, clearExpiry bool) Memory {
 	}
 	if strings.TrimSpace(m.Keywords) == "" {
 		m.Keywords = existing.Keywords
+	}
+	if NormalizeGalaxy(m.Galaxy) == "" {
+		m.Galaxy = existing.Galaxy
+	}
+	if NormalizeImportance(m.Importance) == 0 {
+		m.Importance = existing.Importance
 	}
 	return m
 }
@@ -180,6 +207,11 @@ func (s Store) validatePinnedBudget(m Memory) error {
 func (s Store) SaveWithOptions(m Memory, opts SaveOptions) (SaveResult, error) {
 	memoryStoreMutationMu.Lock()
 	defer memoryStoreMutationMu.Unlock()
+	release, err := s.lockMutations()
+	if err != nil {
+		return SaveResult{}, err
+	}
+	defer release()
 
 	inputID := strings.TrimSpace(m.ID)
 	inputRef := parseMemoryReference(m.Name)
@@ -197,7 +229,7 @@ func (s Store) SaveWithOptions(m Memory, opts SaveOptions) (SaveResult, error) {
 			actual = existing.Revision
 		}
 		if actual != opts.ExpectedRevision {
-			return SaveResult{}, fmt.Errorf("memory revision conflict: expected %d, found %d", opts.ExpectedRevision, actual)
+			return SaveResult{}, memoryRevisionConflict(opts.ExpectedRevision, actual)
 		}
 	}
 	if opts.RequireCreate && exists {
@@ -447,7 +479,18 @@ func (s Store) Restore(ref string, revision int) (SaveResult, error) {
 func (s Store) RestoreArchived(archivePath string) (SaveResult, error) {
 	memoryStoreMutationMu.Lock()
 	defer memoryStoreMutationMu.Unlock()
+	release, err := s.lockMutations()
+	if err != nil {
+		return SaveResult{}, err
+	}
+	defer release()
 
+	// A restore killed after it staged its entry leaves the entry hidden. The
+	// sweep resolves it by id before this call stages anything: an active id
+	// means the dead attempt published, an absent one means it never did.
+	if err := s.sweepRestoreStaging(); err != nil {
+		return SaveResult{}, err
+	}
 	archivePath = cleanMemoryPath(strings.TrimSpace(archivePath))
 	archived, base, ok, err := s.findArchivedByPath(archivePath)
 	if err != nil {
@@ -501,36 +544,14 @@ func (s Store) RestoreArchived(archivePath string) (SaveResult, error) {
 	if err != nil {
 		return SaveResult{}, err
 	}
-	if err := writeMemoryCreate(path, []byte(render(restored, restored.Name)), 0o644); err != nil {
-		if os.IsExist(err) {
-			return SaveResult{}, fmt.Errorf("memory name %q is already active", restored.Name)
-		}
+	// The archive entry is hidden before the active file exists, so a crash
+	// between the two can never leave the id listed as active and archived.
+	stagedPath, err := stageArchivedEntry(base, archivePath, archived.ID)
+	if err != nil {
 		return SaveResult{}, err
 	}
-	// A failed recovery must not leave one id active and archived at once. Both
-	// steps below run after the active file exists, so each undoes it; if the
-	// index write fails too, the retry below rewrites that line.
-	drop := func(cause error) (SaveResult, error) {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return SaveResult{}, fmt.Errorf("%w (and the restored %q could not be withdrawn: %w)", cause, restored.Name, err)
-		}
-		lines, _, err := indexLinesExceptIn(base, restored.Name)
-		if err != nil {
-			return SaveResult{}, fmt.Errorf("%w (and the index could not be cleaned: %w)", cause, err)
-		}
-		if err := flushIndexIn(base, lines); err != nil {
-			return SaveResult{}, fmt.Errorf("%w (and the index could not be cleaned: %w)", cause, err)
-		}
-		return SaveResult{}, cause
-	}
-	if err := reindexIn(base, restored.Name, restored); err != nil {
-		return drop(err)
-	}
-	if err := fault("remove", archivePath); err != nil {
-		return drop(err)
-	}
-	if err := os.Remove(archivePath); err != nil && !os.IsNotExist(err) {
-		return drop(err)
+	if err := publishRestored(base, archivePath, path, stagedPath, restored); err != nil {
+		return SaveResult{}, err
 	}
 	return SaveResult{Path: path, Memory: restored}, nil
 }
@@ -543,8 +564,16 @@ func snapshotMemoryRevisionInDir(base, path string, memory Memory) error {
 	if memory.ID == "" || memory.Revision < 1 {
 		return nil
 	}
+	if err := fault("read-file", path); err != nil {
+		return err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
+		return err
+	}
+	// The bytes must still be this id at this revision — another process may
+	// have published over them since the caller read the fact.
+	if err := snapshotRevisionConflict(path, b, memory); err != nil {
 		return err
 	}
 	dir := filepath.Join(base, ".revisions", memory.ID)

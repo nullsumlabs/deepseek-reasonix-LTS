@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"reasonix/internal/contract/agentpreset"
 	"reasonix/internal/contract/config"
 	"reasonix/internal/contract/planmode"
+	"reasonix/internal/contract/pricing"
 	"reasonix/internal/contract/provider"
 	"reasonix/internal/contract/surface"
 	"reasonix/internal/session/control"
@@ -193,7 +195,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	used, window := s.ctl().ContextSnapshot()
 	hit, miss := s.ctl().SessionCache()
 	sess := map[string]any{
-		"label": s.ctl().Label(),
+		"agentCompositionLocked": compositionLocked(s.ctl()),
+		"label":                  s.ctl().Label(),
 		// running is what a window shows; busy is what refuses a new turn, which
 		// also holds through the delivery of the previous turn's TurnDone.
 		"running":          s.ctl().TurnInFlight(),
@@ -213,6 +216,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"window":           window,
 		"cacheHit":         hit,
 		"cacheMiss":        miss,
+	}
+	if binding := compositionControllerView(s.ctl()); binding != nil {
+		sess["agentComposition"] = binding
 	}
 	if view := s.goalRuntime(); view != nil {
 		sess["goalRuntime"] = view
@@ -255,6 +261,15 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if j := s.ctl().Jobs(); len(j) > 0 {
 		sess["jobs"] = j
 	}
+	// Apart from jobs, which readers take to be the running ones.
+	if j := s.ctl().EndedJobs(); len(j) > 0 {
+		sess["endedJobs"] = j
+	}
+	// Additive: present only where the vendor's own schedule bills the model's
+	// rate, so a custom price or a relay shows no window it does not charge.
+	if tariff, ok := s.ctl().Tariff(); ok {
+		sess["tariff"] = tariffBody(tariff)
+	}
 	writeJSON(w, sess)
 }
 
@@ -265,7 +280,10 @@ type modelEntry struct {
 	DisplayName string `json:"displayName,omitempty"`
 	Model       string `json:"model"`
 	ModelAlias  string `json:"modelAlias,omitempty"`
-	Kind        string `json:"kind,omitempty"`
+	// ModelShort is the model drawn with its entry's shared prefix left out, when
+	// that was asked for; empty draws the model as it is.
+	ModelShort string `json:"modelShort,omitempty"`
+	Kind       string `json:"kind,omitempty"`
 	// What this model produces, projected from the protocol table so a chooser
 	// filters on a declaration rather than on a kind's spelling.
 	Answers string `json:"answers,omitempty"`
@@ -277,6 +295,13 @@ type modelEntry struct {
 	// Vendor is the endpoint host. Entries sharing it are one service reached
 	// under different protocols, which is what lets a picker fold the routes.
 	Vendor string `json:"vendor,omitempty"`
+	// Mark is the vendor the curated preset this provider was created from
+	// declares, for the client to draw a mark. Empty for a provider the person
+	// wrote by hand: nothing declares its vendor, so the client does not guess.
+	Mark string `json:"mark,omitempty"`
+	// ServiceMark is the same vendor for the service heading. It differs from
+	// Mark only on a relay, whose models are made by someone else.
+	ServiceMark string `json:"serviceMark,omitempty"`
 	// KeyEnv is the credential this route spends. It pairs with Vendor to
 	// identify the account: one host can hold more than one.
 	KeyEnv string `json:"keyEnv,omitempty"`
@@ -369,4 +394,35 @@ func (s *Server) goalRuntime() *control.GoalRuntimeView {
 	}
 	view := s.ctl().GoalRuntime()
 	return &view
+}
+
+// tariffBody is the vendor's billing window as a client draws it. ChangesAt is
+// absent when the schedule has no flip ahead, so a client says nothing about one.
+func tariffBody(t pricing.Tariff) map[string]any {
+	body := map[string]any{"peak": t.Peak}
+	if t.Changes {
+		body["changesAt"] = t.ChangesAt.UTC().Format(time.RFC3339)
+	}
+	return body
+}
+
+// presetVendor is the declared vendor of the curated preset a provider came
+// from or, for a hand-written entry, of the one serving its address, and whether
+// the preset is a relay of other makers' models.
+func presetVendor(p *config.ProviderEntry) (vendor string, relay bool) {
+	if p == nil {
+		return "", false
+	}
+	if preset, ok := config.CuratedProviderPreset(p.PresetID); ok {
+		return preset.Vendor, preset.Relay
+	}
+	if preset, ok := config.CuratedProviderPresetForAddress(p.BaseURL); ok {
+		return preset.Vendor, preset.Relay
+	}
+	return "", false
+}
+
+func providerMark(p *config.ProviderEntry) string {
+	vendor, _ := presetVendor(p)
+	return vendor
 }

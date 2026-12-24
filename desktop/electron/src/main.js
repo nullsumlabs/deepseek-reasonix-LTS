@@ -1,5 +1,5 @@
 "use strict";
-const { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerSaveBlocker, screen, session, shell } = require("electron");
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, powerSaveBlocker, screen, session, shell } = require("electron");
 const { relaunchForOzonePlatform } = require("./ozone");
 
 // Before the instance lock: this process must hold nothing its relaunch needs.
@@ -13,7 +13,9 @@ const { showStarting } = require("./starting");
 const { StudioHost } = require("./hostclient");
 const { installTray } = require("./tray");
 const { instanceID, profileFor } = require("./instance");
+const { watchLauncher, consoleEcho } = require("./launcher");
 const { installApplicationMenu, installContextMenu } = require("./menu");
+const { textContextMenuHandler } = require("./textcontextmenu");
 const { uiLanguage } = require("./uilang");
 const { installFullScreenKey } = require("./fullscreen");
 const { installReload } = require("./reload");
@@ -29,13 +31,17 @@ const { BrowserProtocol } = require("./browserprotocol");
 const { BrowserViews } = require("./browserviews");
 const { startBrowserRelay } = require("./browserrelay");
 const { groundFor, themeSourceFor } = require("./ground");
-const { loadPrefs, prefsFile, registerPrefs } = require("./prefs");
+const { loadPrefs, savePrefs, pageSleepAfterMs, prefsFile, registerPrefs } = require("./prefs");
+const { PREF_KEY: SHORTCUT_PREF, createGlobalShortcut, registerGlobalShortcutIPC } = require("./globalshortcut");
 const { stateFile, openWindow } = require("./windowstate");
 const { accelerationOff, shouldDisableGpu, graphicsHandler } = require("./graphics");
+const { processMemoryHandler } = require("./procmem");
 const { captureHandler } = require("./capture");
 const { createPowerGuard, keepsAwake } = require("./powerguard");
 const { openLogs, redactArgv, failStartup } = require("./shelllog");
+const { probeHost } = require("./hostprobe");
 const { raise } = require("./raise");
+const { keepCredential, restoreIfStale } = require("./credential");
 const { actHandler } = require("./acts");
 const { crashDir, recordHostExit, pendingHostExit, clearHostExit, hostExitNotice } = require("./hostexit");
 
@@ -72,6 +78,7 @@ const computerDriver = layout.computerDriver(where);
 const pageDir = layout.pageDir(where);
 
 const acts = actHandler({ app, showWindow: () => showWindow(), log: (line) => logs?.shell.line(line) });
+const toConsole = consoleEcho(process.stderr);
 let kernel = null;
 let cua = null;
 let win = null;
@@ -85,6 +92,7 @@ let browserRelay = null;
 let reload = null;
 let powerGuard = null;
 let logs = null;
+let windowShortcut = null;
 let handshaken = false;
 
 let starting = null;
@@ -124,7 +132,7 @@ async function launchKernel(args) {
       },
       onStderr: (text) => {
         logs.host.raw(text);
-        process.stderr.write(text);
+        toConsole(text);
       },
       onExit: (code, signal) => {
         logs.shell.line(`host: exited code=${code} signal=${signal}${handshaken ? "" : " before its handshake"}`);
@@ -139,6 +147,7 @@ async function launchKernel(args) {
       onAct: (act) => acts(act),
     });
     const current = kernel;
+    logs.shell.line(`host: pid ${current.child.pid ?? "(none)"}`);
     current.child.on("error", (err) => logs.shell.line(`host: spawn failed: ${err.message}`));
     current.child.stderr.on("close", () => logs.host.flush());
     try {
@@ -193,8 +202,9 @@ cua = await startEmbedded(computerDriver, contract, text => logs.host.raw(text))
   powerGuard.begin();
   // The poll alone leaves a turn unprotected for up to its period; the page's
   // own submit is the moment one starts, and this process sees it complete.
-  session.defaultSession.webRequest.onCompleted({ urls: [`${ready.origin}/*submit`] }, (details) => {
-    if (details.method === "POST" && details.statusCode < 300) void powerGuard?.refresh();
+  session.defaultSession.webRequest.onCompleted({ urls: [`${ready.origin}/*`] }, (details) => {
+    if (details.statusCode === 403) void restoreIfStale(session.defaultSession, credentialCookie, (line) => logs.shell.line(line));
+    if (details.method === "POST" && details.statusCode < 300 && details.url.endsWith("submit")) void powerGuard?.refresh();
   });
   followTheme();
   win = createWindow();
@@ -214,6 +224,7 @@ cua = await startEmbedded(computerDriver, contract, text => logs.host.raw(text))
   tray = installTray(client, { onOpen: showWindow, onQuit: () => app.quit() });
   win.on("close", onWindowClose);
   hostAgentBrowser();
+  await probeHost(origin);
   await win.loadURL(origin + PAGE_PATH);
   await tray?.refresh();
   // After the window, deliberately. This asks about an install left behind by
@@ -225,8 +236,10 @@ cua = await startEmbedded(computerDriver, contract, text => logs.host.raw(text))
 
 // The agent's browser draws its pages as views in this window: the kernel
 // drives them through the relay, and the page decides where one is shown.
+// Idle pages sleep only once the person turns rx-page-sleep on; prefs.js owns
+// the threshold, and a save reaches the running window through onSave below.
 function hostAgentBrowser() {
-  browserViews = new BrowserViews({ win, kernelOrigin: origin });
+  browserViews = new BrowserViews({ win, kernelOrigin: origin, sleepAfterMs: pageSleepAfterMs(storedPrefs()) });
   const protocol = new BrowserProtocol({
     createView: (spec) => browserViews.create(spec),
     post: (frame) => browserRelay?.post(frame),
@@ -275,12 +288,14 @@ function cleanUpLegacyInstalls() {
   });
 }
 
+let credentialCookie;
+
 // Set before anything is loaded, or the first request answers 403 and the
 // window opens on a refusal. HttpOnly because nothing in the page ever reads
 // it, Strict because no cross-site navigation ever needs to carry it, and no
 // expiry so it dies with this session rather than outliving the launch.
 async function armCredential(ready) {
-  await session.defaultSession.cookies.set({
+  const cookie = {
     url: ready.origin + "/",
     name: TOKEN_COOKIE,
     value: ready.token,
@@ -288,7 +303,10 @@ async function armCredential(ready) {
     httpOnly: true,
     secure: false,
     sameSite: "strict",
-  });
+  };
+  credentialCookie = cookie;
+  await session.defaultSession.cookies.set(cookie);
+  keepCredential(session.defaultSession, cookie, (line) => logs.shell.line(line));
 }
 
 // The close button hides where an icon can bring the window back, and quits
@@ -321,9 +339,12 @@ function fitted() {
 }
 
 const storedPrefs = () => loadPrefs(prefsFile(app.getPath("userData")));
-const ground = () => groundFor(storedPrefs(), nativeTheme.shouldUseDarkColors);
+let paintedTheme = null;
+const ground = () => groundFor(storedPrefs(), nativeTheme.shouldUseDarkColors, paintedTheme);
 const followTheme = () => {
-  nativeTheme.themeSource = themeSourceFor(storedPrefs());
+  const source = themeSourceFor(storedPrefs(), paintedTheme);
+  if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source;
+  if (win && !win.isDestroyed()) win.setBackgroundColor(ground());
 };
 
 function createWindow() {
@@ -384,14 +405,21 @@ const uiLang = () => uiLanguage(loadPrefs(prefsFile(app.getPath("userData"))), a
 registerPrefs(ipcMain, () => prefsFile(app.getPath("userData")), fromWindow, () => {
   installApplicationMenu(uiLang);
   followTheme();
-  if (win && !win.isDestroyed()) win.setBackgroundColor(ground());
   void powerGuard?.refresh();
+  browserViews?.setSleepAfterMs(pageSleepAfterMs(storedPrefs()));
+}, paint => {
+  paintedTheme = paint;
+  followTheme();
 });
 nativeTheme.on("updated", () => {
   if (win && !win.isDestroyed()) win.setBackgroundColor(ground());
 });
 
 ipcMain.handle("shell:graphics", (event) => graphicsHandler(app, fromWindow, gpuLaunch)(event));
+registerGlobalShortcutIPC(ipcMain, fromWindow, () => windowShortcut);
+const showTextContextMenu = textContextMenuHandler(Menu, fromWindow, () => origin, uiLang);
+ipcMain.handle("text:context-menu", showTextContextMenu);
+ipcMain.handle("shell:process-memory", (event) => processMemoryHandler(app, fromWindow)(event));
 
 ipcMain.handle("window:unread-badge", (event, unread) => {
   const target = fromWindow(event);
@@ -424,6 +452,15 @@ ipcMain.handle("browser:control", (event, targetId, action) => {
 });
 ipcMain.handle("browser:navigate", (event, targetId, address) =>
   fromWindow(event) ? (browserViews?.navigate(String(targetId), String(address)) ?? "scheme") : "scheme",
+);
+ipcMain.handle("browser:pick", (event, targetId, labels) =>
+  fromWindow(event) ? (browserViews?.pick(String(targetId), labels) ?? { cancelled: true }) : { cancelled: true },
+);
+ipcMain.handle("browser:pick-cancel", (event, targetId) =>
+  fromWindow(event) ? (browserViews?.cancelPick(String(targetId)) ?? false) : false,
+);
+ipcMain.handle("browser:verify", (event, targetId, selector) =>
+  fromWindow(event) ? (browserViews?.verify(String(targetId), String(selector)) ?? { found: false }) : { found: false },
 );
 ipcMain.handle("browser:trust-certificate", (event, targetId) =>
   fromWindow(event) ? (browserViews?.trustCertificate(String(targetId)) ?? false) : false,
@@ -508,7 +545,7 @@ if (gpuLaunch.launchedOff) app.disableHardwareAcceleration();
 logs = openLogs(app.getPath("userData"));
 logs.shell.line(
   `shell: start version=${app.getVersion()} packaged=${app.isPackaged} platform=${process.platform}/${process.arch} ` +
-    `instance=${identity || "(unknown)"} argv=${JSON.stringify(redactArgv(process.argv))}`,
+    `instance=${identity || "(unknown)"} pid=${process.pid} argv=${JSON.stringify(redactArgv(process.argv))}`,
 );
 const primary = app.requestSingleInstanceLock();
 if (!primary) {
@@ -519,6 +556,13 @@ if (!primary) {
   app.on("second-instance", showWindow);
   // macOS reopens an existing app through activation, without a second process.
   app.on("activate", showWindow);
+  watchLauncher({
+    packaged: app.isPackaged,
+    onLost: () => {
+      logs.shell.line("shell: launcher gone; quitting");
+      app.quit();
+    },
+  });
   grants = stripPackageGrants(hostBinary, { ...where, execPath: process.execPath });
   if (grants?.stripped.length) {
     const note = `removed app-package grants that stop sandboxed processes loading: ${grants.stripped.join(", ")}`;
@@ -529,7 +573,18 @@ if (!primary) {
 }
 
 app.whenReady().then(() => {
-  if (!primary) return;
+  if (!primary || quitting) return;
+  windowShortcut = createGlobalShortcut({
+    globalShortcut,
+    binding: savedPrefs[SHORTCUT_PREF] ?? "",
+    save: binding => {
+      const file = prefsFile(app.getPath("userData"));
+      savePrefs(file, { ...loadPrefs(file), [SHORTCUT_PREF]: binding });
+    },
+    windowOf: () => win,
+    showWindow,
+  });
+  windowShortcut.start();
   installApplicationMenu(uiLang);
   boot().catch((err) => {
     console.error("reasonix-studio:", err.message);
@@ -576,6 +631,7 @@ module.exports = { current: () => ({ win, tray, client, origin }) };
 const drainCua = createQuitGate(() => cua, () => app.quit(), error => logs.shell.line(`CUA cleanup: ${error.message}`));
 app.on("before-quit", event => {
   quitting = true;
+  windowShortcut?.close();
   logs.shell.line("shell: quitting");
   drainCua(event);
   browserRelay?.stop();

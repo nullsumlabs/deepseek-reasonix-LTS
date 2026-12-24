@@ -1,15 +1,14 @@
 package sessioninbox
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
 	"reasonix/internal/contract/provider"
 )
 
-// SchemaVersion is the on-disk format version. Unknown higher versions load
-// read-only and force pause; they never auto-execute.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // Default capacity limits.
 const (
@@ -75,6 +74,7 @@ var (
 	ErrItemTooLarge        = errors.New("inbox item exceeds single-item size limit")
 	ErrNotFound            = errors.New("inbox item not found")
 	ErrInvalidState        = errors.New("inbox item state does not allow this operation")
+	ErrRetryMayRepeat      = errors.New("inbox item may already have run, so retrying it could repeat it")
 	ErrSchemaReadonly      = errors.New("inbox schema is newer and is read-only")
 	ErrClosed              = errors.New("inbox is closed")
 	ErrEmpty               = errors.New("inbox item body is empty")
@@ -147,20 +147,25 @@ type StructuredInvocation struct {
 
 // PromptEnvelope is the full durable body stored only in blobs/<id>.json.
 type PromptEnvelope struct {
-	DisplayText string `json:"displayText"`
-	RawText     string `json:"rawText"`
-	SubmitText  string `json:"submitText"`
+	FingerprintVersion int    `json:"fingerprintVersion,omitempty"`
+	RequestFingerprint string `json:"requestFingerprint,omitempty"`
+	DisplayText        string `json:"displayText"`
+	RawText            string `json:"rawText"`
+	SubmitText         string `json:"submitText"`
 	// Invocation is retained for schema-v1 compatibility. New writers use
 	// Invocations so multiple rich-composer entities preserve visual order.
-	Invocation  *StructuredInvocation  `json:"invocation,omitempty"`
-	Invocations []StructuredInvocation `json:"invocations,omitempty"`
-	Format      string                 `json:"format,omitempty"`
-	Attachments []string               `json:"attachments,omitempty"`
-	Refs        []RefSnapshot          `json:"refs,omitempty"`
+	Invocation           *StructuredInvocation  `json:"invocation,omitempty"`
+	Invocations          []StructuredInvocation `json:"invocations,omitempty"`
+	Format               string                 `json:"format,omitempty"`
+	Attachments          []string               `json:"attachments,omitempty"`
+	AttachmentIdentities []string               `json:"attachmentIdentities,omitempty"`
+	Refs                 []RefSnapshot          `json:"refs,omitempty"`
 	// FrozenRefBlock is the exact typed reference context rendered at enqueue.
 	// FrozenImages contains already-authorized data URLs for direct image input.
 	FrozenRefBlock  string            `json:"frozenRefBlock,omitempty"`
 	FrozenImages    []string          `json:"frozenImages,omitempty"`
+	ImageInputs     json.RawMessage   `json:"imageInputs,omitempty"`
+	ImageSourceRefs map[string]string `json:"imageSourceRefs,omitempty"`
 	ReferenceErrors []string          `json:"referenceErrors,omitempty"`
 	ExplicitRefs    []string          `json:"explicitRefs,omitempty"`
 	Idempotency     string            `json:"idempotencyKey,omitempty"`
@@ -181,17 +186,38 @@ type Capacity struct {
 	MaxItemBytes int64 `json:"maxItemBytes"`
 }
 
+// PauseCode says why a queue is paused, so a client can say it and offer the
+// right way on. An empty code is a pause written before codes existed.
+type PauseCode string
+
+const (
+	PauseUser             PauseCode = "user"
+	PauseSessionChanged   PauseCode = "session_changed"
+	PauseReferenceBlocked PauseCode = "reference_blocked"
+	PauseWriteAuthority   PauseCode = "write_authority"
+	PauseTurnRecord       PauseCode = "turn_record"
+	PauseRecovered        PauseCode = "recovered"
+)
+
+// GuardsStaleInput reports a pause the host set on its own to keep queued input
+// from running unseen. Only these can be overridden by a standing consent; a
+// pause the user set, an unknown one or a failure that needs inspection cannot.
+func (c PauseCode) GuardsStaleInput() bool {
+	return c == PauseSessionChanged || c == PauseReferenceBlocked || c == PauseRecovered
+}
+
 // InboxSnapshot is the frontend-safe view: metadata only, never full bodies.
 // ErrUnrecovered reports that the queue bodies could not be read, so no manifest
 // may stand in for them. It is the identity a caller matches instead of the text.
 var ErrUnrecovered = errors.New("sessioninbox.queue_unreadable")
 
 type InboxSnapshot struct {
-	SchemaVersion int   `json:"schemaVersion"`
-	Revision      int64 `json:"revision"`
-	Paused        bool  `json:"paused"`
-	Recovered     bool  `json:"recovered"`
-	RecoveredN    int   `json:"recoveredCount,omitempty"`
+	SchemaVersion int       `json:"schemaVersion"`
+	Revision      int64     `json:"revision"`
+	Paused        bool      `json:"paused"`
+	PauseCode     PauseCode `json:"pauseCode,omitempty"`
+	Recovered     bool      `json:"recovered"`
+	RecoveredN    int       `json:"recoveredCount,omitempty"`
 	// Unrecovered means the queue could not be read at all, so its contents are
 	// unknown. It is how a caller tells an empty queue from an unreadable one.
 	Unrecovered bool            `json:"unrecovered,omitempty"`
@@ -243,4 +269,19 @@ func (l Limits) withDefaults() Limits {
 		l.MaxTotalBytes = DefaultMaxTotalBytes
 	}
 	return l
+}
+
+func (e PromptEnvelope) CarriesImages() bool {
+	return len(e.FrozenImages) > 0 || e.HasForeignImages()
+}
+
+func (e PromptEnvelope) HasForeignImages() bool {
+	if len(e.ImageInputs) == 0 {
+		return false
+	}
+	var inputs []json.RawMessage
+	if err := json.Unmarshal(e.ImageInputs, &inputs); err != nil {
+		return true
+	}
+	return len(inputs) > 0
 }

@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: studio-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/studio' }}
 
 jobs:
   frontend:
@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
           run_install: false
@@ -87,7 +87,7 @@ jobs:
   browser-guards:
     name: browser guards
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: desktop/frontend-next
@@ -108,7 +108,7 @@ jobs:
           fi
 
       - if: steps.spa.outputs.run == 'true'
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
           run_install: false
@@ -143,22 +143,43 @@ jobs:
           node perf/hoverradius.mjs
           node perf/jump-ends.mjs
           node perf/modelrows.mjs
+          node perf/model-menu-badge.mjs
           node perf/explorersize.mjs
+          node perf/git-panel.mjs
           node perf/session-move-to.mjs
+          node perf/shell-refused.mjs
+          node perf/external-origin.mjs
           node perf/rail-search-hold.mjs
+          node perf/rail-toggle-panes.mjs
           node perf/session-move.mjs
           node perf/session-ref.mjs
           node perf/browser-full.mjs
           node perf/mod-ui.mjs
           node perf/codeeditor-size.mjs
+          node perf/composer-reflow.mjs
+          node perf/composer-toolbar-row.mjs
+          node perf/control-icons.mjs
+          node perf/nav-selection.mjs
           node perf/action-icons.mjs
           node perf/rowhit.mjs
+          node perf/prefs-wide-centered.mjs
+          node perf/settings-fullscreen.mjs
+          node perf/settings-page-column.mjs
+          node perf/sidebar-tools.mjs
+          node perf/select-alignment.mjs
+          node perf/provider-fields.mjs
+          node perf/thought-clock.mjs
           node perf/tab-pip.mjs
+          node perf/syntax-tokens.mjs
+          node perf/tab-close-inside.mjs
           node perf/context-card-hover.mjs
           node perf/sessquick.mjs
           node perf/sessionrows.mjs
+          node perf/session-row-marker.mjs
+          node perf/session-selected-row.mjs
           node perf/wheel.mjs
           node perf/branch-tooltip.mjs
+          node perf/branch-alignment.mjs
           node perf/branch-menu.mjs
           node perf/image-preview.mjs
           node perf/user-images.mjs
@@ -166,6 +187,7 @@ jobs:
           node perf/addfolder-rest.mjs
           node perf/scroll-jump.mjs
           node perf/add-project-selects.mjs
+          node perf/project-header.mjs
           node perf/setup-defer.mjs
           node perf/narrow.mjs
           node perf/settings-rows.mjs
@@ -174,6 +196,18 @@ jobs:
           node perf/mcp-actions.mjs
           node perf/web-access.mjs
           node perf/peers-settings.mjs
+          node perf/output-cap.mjs
+          node perf/tool-output-clip.mjs
+          node perf/agent-run-tab.mjs
+          node perf/changes-cap.mjs
+          node perf/session-menu-fit.mjs
+          node perf/rail-rows-typography.mjs
+          node perf/settings-nav-fit.mjs
+          node perf/rail-rows-align.mjs
+          node perf/progress-tail.mjs
+          node perf/trust-wait.mjs
+          node perf/nest-nodes.mjs
+          node perf/provider-ports.mjs
           node perf/peer-threads.mjs
           node perf/text-size.mjs
           node perf/fs-scale.mjs
@@ -191,6 +225,21 @@ jobs:
           node perf/i18n-rendered.mjs
           node perf/narrow-rail.mjs
           node perf/selfcheck.mjs branch-tooltip
+
+      - name: Keep UI control previews
+        if: always() && steps.spa.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-ui-control-previews
+          path: |
+            desktop/frontend-next/perf/shots/control-icons-*.png
+            desktop/frontend-next/perf/shots/nav-selection-*.png
+            desktop/frontend-next/perf/shots/settings-full-*.png
+            desktop/frontend-next/perf/shots/sidebar-tools-*.png
+            desktop/frontend-next/perf/shots/select-alignment-*.png
+            desktop/frontend-next/perf/shots/provider-fields-*.png
+            desktop/frontend-next/perf/shots/thought-clock-*.png
+          retention-days: 7
 
   # What a hosted page does over the relay, end to end: the production bundle,
   # the real Studio host and kernel, a real Chromium; only the accounts API and
@@ -225,7 +274,7 @@ jobs:
           cache: true
 
       - if: steps.scope.outputs.run == 'true'
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
           run_install: false
@@ -410,7 +459,7 @@ jobs:
           cache: true
           cache-dependency-path: desktop/go.sum
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
           run_install: false

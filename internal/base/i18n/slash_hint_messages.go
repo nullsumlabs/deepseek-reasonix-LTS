@@ -42,6 +42,7 @@ type SlashHintMessages struct {
 	ArgFeedbackLink       string
 	ArgFeedbackUnlink     string
 	ArgFeedbackLinks      string
+	ArgFeedbackBoard      string
 	ArgFeedbackName       string
 	ArgMemoryRecall       string
 	ArgMemoryRevisions    string
@@ -63,14 +64,7 @@ type SlashHintMessages struct {
 	ArgThemeLight         string
 	ArgThemeDark          string
 	ArgMcpConnect         string
-	ArgMcpShow            string
-	ArgMcpTools           string
-	ArgMcpImport          string
 	ArgMcpConfigured      string
-	ArgMcpHTTP            string
-	ArgMcpSSE             string
-	ArgMcpEnv             string
-	ArgMcpHeader          string
 	ArgSkillEnable        string
 	ArgSkillDisable       string
 	ArgPluginShow         string

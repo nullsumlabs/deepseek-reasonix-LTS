@@ -34,6 +34,11 @@ type Tool interface {
 	ReadOnly() bool
 }
 
+// FilePresenter marks the host implementation that validates file declarations.
+type FilePresenter interface {
+	FilePresentation()
+}
+
 // ContextualTool is an execution-time availability contract for tools whose
 // ownership depends on the active workflow context. Provider schemas remain
 // static for cache stability; the host must still consult this contract before
@@ -374,6 +379,9 @@ type Registry struct {
 	canon       map[string]json.RawMessage
 	suspended   map[string]bool
 	disabledMCP map[string]bool
+	// disabledTools holds the names the user removed with [tools].disabled; Add
+	// refuses them so no later registration path brings one back.
+	disabledTools map[string]bool
 	// disabledMCPByServer keeps per-server policy so aliases can be replaced or cleared.
 	disabledMCPByServer map[string]map[string]bool
 	// heldMCP is the per-server set of tools withheld until their changed
@@ -388,6 +396,7 @@ type Registry struct {
 	// admit, when non-nil, is the ceiling on what this registry may ever hold:
 	// Add refuses every tool it rejects, so no later registration path can widen it.
 	admit     func(Tool) bool
+	bindMCP   func(Tool) Tool
 	schemaRev atomic.Uint64
 }
 
@@ -479,16 +488,19 @@ func (r *Registry) isProviderVisibleLocked(name string) bool {
 // (called every turn) reuses the result instead of re-marshaling.
 func (r *Registry) Add(t Tool) {
 	r.mu.RLock()
-	admit := r.admit
+	admit, bindMCP := r.admit, r.bindMCP
 	r.mu.RUnlock()
 	if admit != nil && !admit(t) {
 		return
+	}
+	if _, mcp := t.(MCPMetadata); mcp && bindMCP != nil {
+		t = bindMCP(t)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	name := t.Name()
-	if r.suspendedLocked(name) {
+	if r.suspendedLocked(name) || r.refusesLocked(t) {
 		return
 	}
 	if _, ok := r.tools[name]; !ok {
@@ -681,29 +693,34 @@ func (r *Registry) ProviderSchemas(ctx context.Context) []provider.ToolSchema {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	type entry struct {
+		name   string
+		tool   Tool
+		params json.RawMessage
+	}
 	r.mu.RLock()
-	var stable, dynamic []string
+	var stable, dynamic []entry
 	for _, name := range r.order {
 		t := r.tools[name]
 		if t == nil || !r.isProviderVisibleLocked(name) {
 			continue
 		}
-		if contextual, ok := t.(ContextualTool); ok {
-			if contextual.ProviderVisible(ctx) {
-				dynamic = append(dynamic, name)
-			}
+		e := entry{name: name, tool: t, params: r.canon[name]}
+		if _, ok := t.(ContextualTool); ok {
+			dynamic = append(dynamic, e)
 			continue
 		}
-		stable = append(stable, name)
-	}
-	slices.Sort(stable)
-	slices.Sort(dynamic)
-	out := make([]provider.ToolSchema, 0, len(stable)+len(dynamic))
-	for _, name := range append(stable, dynamic...) {
-		t := r.tools[name]
-		out = append(out, provider.ToolSchema{Name: t.Name(), Description: t.Description(), Parameters: r.canon[name]})
+		stable = append(stable, e)
 	}
 	r.mu.RUnlock()
+	dynamic = slices.DeleteFunc(dynamic, func(e entry) bool { return !e.tool.(ContextualTool).ProviderVisible(ctx) })
+	for _, group := range [][]entry{stable, dynamic} {
+		slices.SortFunc(group, func(a, b entry) int { return strings.Compare(a.name, b.name) })
+	}
+	out := make([]provider.ToolSchema, 0, len(stable)+len(dynamic))
+	for _, e := range append(stable, dynamic...) {
+		out = append(out, provider.ToolSchema{Name: e.tool.Name(), Description: e.tool.Description(), Parameters: e.params})
+	}
 	return out
 }
 

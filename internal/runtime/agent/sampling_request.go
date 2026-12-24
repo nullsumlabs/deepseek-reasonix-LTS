@@ -28,24 +28,18 @@ type samplingRequest struct {
 }
 
 func (a *Agent) streamProviderRequest(ctx context.Context, req provider.Request) (<-chan provider.Chunk, error) {
-	ch, err := a.svc.prov.Stream(ctx, req)
-	if err == nil {
-		a.window().rememberSummaryPrefix(req)
-	}
-	return ch, err
+	return a.svc.prov.Stream(ctx, req)
 }
 
 func (a *Agent) handleSamplingError(
 	ctx context.Context,
 	attemptID string,
 	attempt int,
-	streamSink *deferredStreamSink,
 	frozen *samplingRequest,
 	result, last streamedTurn,
 	billable *provider.Usage,
 ) (retry bool, terminal streamedTurn) {
 	if provider.IsStreamInterrupted(result.err) && attempt < maxSamplingAttempts {
-		streamSink.Discard()
 		reason := provider.StreamInterruptReason(result.err)
 		a.emitStreamAttempt(attemptID, event.StreamAttemptDiscard, attempt, reason, result.err, 0)
 		delay := streamRetryDelay(attempt)
@@ -60,13 +54,11 @@ func (a *Agent) handleSamplingError(
 		return true, streamedTurn{}
 	}
 	if attempt < maxSamplingAttempts && a.window().recoverContextOverflow(ctx, frozen, result.err) {
-		streamSink.Discard()
 		a.emitStreamAttempt(attemptID, event.StreamAttemptDiscard, attempt, "context overflow", result.err, 0)
 		return true, streamedTurn{}
 	}
 	// Exhausted retries or non-retryable error: leave the last speculative UI
 	// visible (no discard) so LocalOnly can mirror it.
-	streamSink.Flush()
 	if frozen != nil && frozen.overflowRecovery != nil && last.err != nil {
 		last.err = fmt.Errorf("%w (context recovery did not help: %w)", last.err, frozen.overflowRecovery)
 	}
@@ -151,6 +143,10 @@ func (a *Agent) buildSamplingRequest(ctx context.Context, trigger string) (sampl
 	// Host-owned and set after the extension ruling: the payload it rewrites
 	// has no mode, and a replaced request must not drop the session's choice.
 	req.Mode = a.sess.mode.get()
+	// The same rule for the session's switched depth; an unset one leaves any override an extension set.
+	if level := a.sess.effort.get(); level != "" {
+		req.EffortOverride = level
+	}
 	sent := usageAnchor{
 		visible:           a.window().visibleRequestShape(prepared.Messages),
 		projectionVersion: prepared.ProjectionVersion,

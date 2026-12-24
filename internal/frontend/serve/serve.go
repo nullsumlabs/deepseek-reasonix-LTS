@@ -24,6 +24,7 @@ import (
 	"reasonix/internal/contract/event"
 	"reasonix/internal/contract/provider"
 	"reasonix/internal/contract/surface"
+	"reasonix/internal/platform/terminal"
 	"reasonix/internal/runtime/delegation"
 	"reasonix/internal/session/control"
 	"reasonix/internal/state/sessionstore"
@@ -37,7 +38,8 @@ var logoWordmarkSVG []byte
 // Server wires a controller to its HTTP surface. The controller's events must
 // reach the Broadcaster — directly, or through the host's SetPaneSink wrapper.
 type Server struct {
-	mu sync.RWMutex // guards ctrl and paneSink, which rebuild paths swap and read
+	terminals *terminal.Manager // the shells this pane opened for the person
+	mu        sync.RWMutex      // guards ctrl and paneSink, which rebuild paths swap and read
 	// bindMu serializes every entry point that changes the active session
 	// path or controller generation — /resume, /new, /fork, switchModel, and
 	// extension reload. net/http runs handlers
@@ -53,7 +55,10 @@ type Server struct {
 	ctrl     control.SessionAPI
 	bc       *Broadcaster
 	paneSink event.Sink // what the controller emits into; see SetPaneSink
-	currency *control.DisplayCurrencyGroup
+	// skillNotices is the hub's record of skill warnings already shown; nil for a server no hub claimed.
+	skillNotices *skillNotices
+	currency     *control.DisplayCurrencyGroup
+	projects     projectBindings
 	// buildController builds the replacement controller during a model switch.
 	// Nil in production (switchModel falls back to boot.Build); tests inject a
 	// fake so switchModel can be exercised without real provider IO.
@@ -65,8 +70,9 @@ type Server struct {
 	// buildController's counterpart for the switch that changes the root.
 	buildWorkspaceController func(ctx context.Context, dir, ref string) (*control.Controller, error)
 	lastBuild                *boot.BuildResult // serving generation, guarded by bindMu; see reuseFromLastBuild
-	grants                   hostGrants        // what the embedding host has opened up
-	moves                    moveTracker       // the one storage relocation this server may be running
+	compositionAssembly      *compositionAssembly
+	grants                   hostGrants  // what the embedding host has opened up
+	moves                    moveTracker // the one storage relocation this server may be running
 	preparations             workspacePreparations
 	titleModel               titleProviderState
 	titles                   *titleCache
@@ -102,12 +108,13 @@ func New(ctrl control.SessionAPI, bc *Broadcaster, serveCfg config.ServeConfig) 
 		bc = NewBroadcaster()
 	}
 	s := &Server{
-		ctrl:   ctrl,
-		bc:     bc,
-		titles: newTitleCache(ctrl.SessionDir()),
-		wire:   &wireLog{},
-		fill:   newTitleFiller(),
-		auth:   newAuthGate(serveCfg),
+		ctrl:      ctrl,
+		bc:        bc,
+		titles:    newTitleCache(ctrl.SessionDir()),
+		wire:      &wireLog{},
+		terminals: terminal.NewManager(),
+		fill:      newTitleFiller(),
+		auth:      newAuthGate(serveCfg),
 	}
 	if cfg, err := config.Load(); err == nil {
 		bc.SetDisplayCurrency(cfg.ExplicitDisplayCurrency())
@@ -117,6 +124,9 @@ func New(ctrl control.SessionAPI, bc *Broadcaster, serveCfg config.ServeConfig) 
 	}
 	s.nameWorkspaceHolder(ctrl)
 	s.attachWireLog()
+	if concrete, ok := ctrl.(*control.Controller); ok {
+		s.bindCompositionSelector(concrete)
+	}
 	return s
 }
 
@@ -137,22 +147,6 @@ func (s *Server) ctl() control.SessionAPI {
 // between the lease rebind and the controller Resume. Tests use it to force
 // the interleaving bindMu exists to prevent; production never sets it.
 var resumeBindHookForTest func()
-
-// AuthToken returns the pre-shared token when in token mode, or "" otherwise.
-func (s *Server) AuthToken() string {
-	if s.auth == nil {
-		return ""
-	}
-	return s.auth.Token()
-}
-
-// AuthMode returns the authentication mode: "none", "token", or "password".
-func (s *Server) AuthMode() string {
-	if s.auth == nil {
-		return "none"
-	}
-	return s.auth.Mode()
-}
 
 // switchModel rebuilds the controller with a new model, carrying over the
 // conversation history. This replicates the TUI/desktop model-switch path.
@@ -366,7 +360,13 @@ func (s *Server) reloadExtensionsHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Both admitted content types require a CORS preflight, which the server does
-// not answer. Binary bodies are admitted only at the attachment upload route.
+// not answer. Binary bodies are admitted only at the routes that take a file.
+// binaryUploadPath names the routes that take a file as the request body rather
+// than as JSON: the attachment upload and the wallpaper picture.
+func binaryUploadPath(p string) bool {
+	return strings.HasSuffix(p, "/attachments/upload") || strings.HasSuffix(p, "/appearance/wallpaper")
+}
+
 func csrfGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -374,7 +374,7 @@ func csrfGuard(next http.Handler) http.Handler {
 			if i := strings.IndexByte(ct, ';'); i >= 0 {
 				ct = ct[:i]
 			}
-			binaryUpload := strings.HasSuffix(r.URL.Path, "/attachments/upload") && strings.EqualFold(strings.TrimSpace(ct), "application/octet-stream")
+			binaryUpload := binaryUploadPath(r.URL.Path) && strings.EqualFold(strings.TrimSpace(ct), "application/octet-stream")
 			if !strings.EqualFold(strings.TrimSpace(ct), "application/json") && !binaryUpload {
 				refuse(w, http.StatusUnsupportedMediaType, "request.bad_content_type", "the body must be application/json", nil)
 				return
@@ -519,7 +519,7 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) newSession(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) newLegacySession(w http.ResponseWriter, _ *http.Request) {
 	// Session-path-changing entry point: serialize with /resume, /fork, and
 	// switchModel so the controller and the lease keeper move together.
 	s.bindMu.Lock()
@@ -771,6 +771,11 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 				NotAdded: !cfg.ProviderAdded(p.Name),
 			}
 			capabilitiesFor(cfg, p, model, &entry)
+			vendor, relay := presetVendor(p)
+			entry.ServiceMark = vendor
+			if !relay {
+				entry.Mark = vendor
+			}
 			out = append(out, entry)
 		}
 	}

@@ -13,6 +13,24 @@ gate or a component enforces it, that is named.
 `TOKENS.md` holds the vocabulary — colour, type, motion and space — that these
 rules are written in.
 
+## Session row spacing
+
+Session rows reserve an 8px inline-end inset inside their highlight. The shared
+row owns this space so timestamps and trailing actions retain it in both hover
+and selected states, while long titles truncate within the remaining width.
+
+## Project header actions
+
+- The project header is a non-shrinking sibling of the tree scroller. Local and
+  remote rows share that scroller; adding a project, folding all projects and
+  entering batch selection remain reachable at either end of the list.
+- Batch selection returns focus to the header menu when it ends.
+- The open-project and more-actions buttons share `--overlay` hover fill and
+  `--text` ink. The more-actions button retains both while its menu is open.
+  Project-row actions keep their `--raised` fill.
+- `perf/project-header.mjs` checks hover parity, menu dismissal, keyboard focus,
+  the folder picker and a long mixed local/remote list in both schemes.
+
 ## Reset and the window
 
 - Scrollbars are styled once, on `*`. Declaring them per container means the one
@@ -44,6 +62,13 @@ rules are written in.
   "secondary". The Chinese tier keeps the size and darkens the ink, leaving
   hierarchy to weight alone. `.side .lbl` is listed there for specificity: the
   right column's same-named rule comes later in the file.
+
+## Select alignment
+
+Styleable native selects center their value on the cross axis. Their fixed
+control height and centered background arrow must share the same text center,
+including settings rows and enlarged interface fonts. The browser still owns
+the picker and keyboard navigation.
 
 ## Wallpaper and sky
 
@@ -79,6 +104,9 @@ rules are written in.
 
 ## Title bar and chrome
 
+- Navigation selection uses the theme's tinted surface and readable accent
+  ink, with a side marker and a light inset border. Theme packs use the same
+  treatment to distinguish page position from solid primary-action buttons.
 - `-webkit-app-region` is Chromium's drag property. Inside the shell this row
   *is* the title bar, so it has to be the drag handle, and every control on it
   opts back out. Membership is what the markup says is interactive, not a list of the
@@ -128,6 +156,10 @@ rules are written in.
   press on the card otherwise lands on the pane and closes it.
 
 ## Pickers and menus
+
+- The preset editor's drop-downs draw their own arrow, 14px in from the border.
+  The native arrow's inset belongs to the platform, and on Windows it sat close
+  enough to the border to read as clipped; the text keeps room for the arrow.
 
 - A menu drawn outside its anchor's box cannot be dismissed by the pointer
   leaving that box: the offset between them belongs to neither, and crossing it
@@ -180,6 +212,11 @@ rules are written in.
 - The mirror copies the textarea's computed metrics rather than restating them:
   the composer's font, zoom and line height are set in several places, and one
   missed rule shifts every chip.
+- The mirror's edges follow `.fmain` in CSS, so column transitions reflow it in
+  the same layout as the textarea rather than waiting for a resize observer.
+  The textarea is a block, leaving no inline baseline gap in that shared box.
+- The mirror's right padding includes the native textarea scrollbar's width;
+  a space-consuming scrollbar must not give the mirror an extra strip of text.
 - The chip's wash is a `box-shadow` spread, not padding: padding changes the
   width of the run and the caret lands a few pixels beside the letter it is on.
   Weight is left alone for the same reason.
@@ -191,6 +228,12 @@ rules are written in.
 
 ## Composer shelf
 
+- Send and stop use 18px Lucide icons inside their circular hit targets. Stop
+  keeps its filled square on every screen size; a tinted surface distinguishes
+  it without an outline competing with the symbol.
+- Model choices reserve the first line for the model name. Protocol and image
+  capability share the second line; the capability badge and connection status
+  keep their width, while long names and endpoints truncate inside the menu.
 - A mode is this turn's capability, not a preference, which is why it lives on
   the composer and not in settings. A pill is its label's width or it is nothing:
   shrinking one squeezed the shelf's own controls, and Chinese wraps.
@@ -225,14 +268,17 @@ rules are written in.
   follow that radius and a short mark cannot. It is one mark in three colours —
   accent, warn, ok — so the row says which state it is in without the row
   itself becoming the signal.
+- The tick is the only state mark in the rail, running included. The row's
+  status dot is not drawn there: it sat on top of the tick and pushed the title
+  one step right. `perf/session-row-marker.mjs` holds it.
 - Finishing is the one rail state that is an event rather than a state, so it
   alone is animated, and only for the run this window watched cross into
   `done`. A session that was already done when the rail mounted, or that comes
   back into scope, draws its tick and nothing else. `data-just-done` carries
   that event and `data-run="done"` carries the state; keeping them apart is
   what stops history from replaying as news.
-- Unread is a fact the kernel owns, drawn beside the run tick and never merged with it: an 8px dot at the row end, so titles keep their column and it cannot be read as the project's status dot, a semibold title, and a spoken "未读" on the dot.
-- In dark an unread row also takes a 4% tint, below hover and selection. In light it would sit one step from the selected row, so light has none. A remote row keeps its dot left of the delete button, and its turn count shifts left to make room.
+- Unread is a fact the kernel owns, separate from run state: a green 8px dot replaces the session's date until it is marked viewed, with a semibold title and a localized spoken "未读" on the dot. Local and remote rows use the same date slot; a missing timestamp does not hide an unread completion.
+- In dark an unread row also takes a 4% tint, below hover and selection. In light it would sit one step from the selected row, so light has none.
 - A folded project row sums the unread sessions under it into an outlined count among its action buttons, unlike the filled feedback badge, and drops it when the project opens. A pane tab carries a 6px dot; the tab strip is currently hidden by the Studio sheet. Nothing here animates.
 
 ## The queue
@@ -241,21 +287,22 @@ rules are written in.
   that land", so the state is a chip on the row. The count and the byte total
   each refuse alone: a header showing one of them is wrong about the other
   exactly when it matters.
-- The number of entries is capped (64); their height is not. The head stays put
-  and the rows grow; total height comes from `.composeaux`, and the rule here
-  only says that the rows scroll rather than the head scrolling away with them.
-- `steer_consumed` means this turn has already read the line into its context:
-  it cannot be taken back, and `AckDequeue` removes it when the turn ends. It
-  stops being a card and becomes a record — still visible, because a crash before
-  the write has to leave it on screen, but no longer a card's height. Its border
-  goes transparent rather than away, or the column loses its alignment.
-- Its actions are quiet but present: a row of controls that exists only under the
-  pointer reads as a row that does nothing.
+- The queue is the upper half of the composer, sharing its surface and outer
+  frame. Transparent 38px rows have 12px horizontal padding and 2px gaps; only
+  status pills carry status colour. A quiet separator leads into the input.
+- The head stays put while roughly five rows fit before internal scrolling,
+  with edge fades. `.composeaux` still owns the shared height budget.
+- `steer_consumed` and `running` entries leave this pending strip: they have
+  already reached the transcript and are not input waiting to be sent.
+- Edit and withdraw use icons with unchanged accessible names and titles.
+  Withdraw restores input, never discards it. Move controls reveal on hover or
+  focus and remain visible on touch; their keyboard order is unchanged.
 - Everything stacked above the input shares one ceiling, `--aux-budget`, so a
   full queue scrolls inside it instead of taking the transcript.
-- The studio composer's chrome is taller than the one the budget was set
-  against, so studio lowers it (28vh, 19vh when short): with 64 queued lines the
-  transcript keeps 40% of the pane, which `perf/budget.mjs` holds.
+- Without notices, a queue gets a 44vh auxiliary budget (28vh when short),
+  capped at 420px (260px when short), so about five compact rows fit. Notices
+  restore the smaller 28vh/19vh budget to protect transcript space; the input
+  stays visible under the 64-entry pressure case in `perf/budget.mjs`.
 - The queued line is the only thing on screen that has not happened yet, so its
   cancel sits beside "queued" and stays visible. A cancel revealed on hover is no
   cancel.
@@ -266,18 +313,27 @@ rules are written in.
   the global icon navigation is not visible. It follows the window's existing
   navigation visibility state, including collapsed-only mode and narrow-window
   folds, so both columns never offer the same footer actions together.
-- Browser wide mode changes the existing pane's grid tracks, keeping the
-  workbench, pages, transcript and composer in place. The conversation takes
-  34% of the pane up to 380px; the browser takes the remaining width.
-- The saved split width is untouched, and its divider is absent while wide so dragging
-  cannot silently overwrite a width that is not being drawn.
-- The compact composer's metrics row wraps inside the composer. Absolute
-  positioning below the box lets balance and task controls cross the browser seam.
-- Under the side fold, wide mode stacks the browser above the conversation and
-  composer. Two columns at phone width cannot keep either surface usable.
-- The workbench toggle and Ctrl/Cmd+Shift+B share `browser.wide`. Escape returns
-  to split before the window can close the browser or stop the run. Closing the
-  dock or leaving the conversation resets wide mode; mounting never expands it.
+- The footer avatar box sits 1px above the row center. The signed-in initial
+  compensates for that box offset to keep its cap/alphabetic-trimmed position
+  unchanged. Latin and CJK initials retain their original size and weight.
+- The guard `perf/account-alignment.mjs` holds the `top: -1px` and inner
+  `translateY(1px)` pair together: those offsets cancel for the initial, while
+  `text-box: trim-both cap alphabetic` trims its surrounding font leading.
+- Text-box trimming requires Chromium 133+; the shipped Electron is newer.
+  The guard compares Latin and Han ink against the workspace label within
+  1 CSS px in both themes at 100% and 125% device scale.
+- The compact account button has no row divider; the footer owns the divider
+  above all three controls.
+- Inside the workbench the file tree is the left column and the open file the right, in the dock as
+  well as full width. Choosing a file leaves the tree open; choosing any other surface takes the
+  whole column and folds it. Below 760px the same rule holds with the tree folded by default.
+- The docked workbench uses the divider's remembered width. Pointer dragging and
+  keyboard resizing share that width; there is no intermediate width preset.
+- Full-workbench view preserves the divider width and keeps the conversation and
+  composer mounted. Its button and Ctrl/Cmd+Shift+F share `browser.full`.
+- Escape restores split view before the window can close the workbench or stop
+  the run. Closing the dock resets full view; a pending decision returns to split
+  so the person can answer.
 
 - Column widths change on `.app`, so the tween belongs there and `.cols` only
   reads the result into a track. The tween must be cut during a drag: a .34s
@@ -286,6 +342,13 @@ rules are written in.
   on the pane that reads it.
 - A tweened inherited property on `.app` restyles every node under it on every
   frame, which made opening the workbench stutter with a long transcript.
+- The rail, nav and side widths are tweened inherited properties on `.app` too.
+  Nothing under the transcript reads them, so `.flow` resets them.
+- Without the reset, a fold at 300 turns cost about 430 ms of style
+  recalculation against 3 ms of layout; with it the median frame fell from 128 ms
+  to 46 ms (4x CPU throttle, the perf fixture).
+- `perf/rail-toggle-panes.mjs` holds it by reading the widths inside `.flow`
+  while the rail folds. `.srail-peek` is outside `.flow` and still reads `--rail-w`.
 - The gutter writes the width on the pane for the same reason (`DOCK.owner`).
 - The side track is closed unless a panel mounts in it. It was written open and
   closed by `[data-side="off"]`, and the attribute stayed wired to the built-in
@@ -303,6 +366,9 @@ rules are written in.
   the pane's tab-row line so the two rows read as one: the strip is
   `--pane-bar-h` less the card's top inset and border. `perf/dock.mjs` holds
   the two lines together.
+- The file toolbar gives spare width to the truncated path; optional controls
+  and Save keep their intrinsic widths. Enabled Save uses accent foreground ink;
+  disabled Save uses opaque muted ink on a neutral surface.
 - The workbench is hidden, not unmounted. It holds the open files and a browser
   per tab, each with its own history, and a glance at the conversation must not
   cost them. `.scroll[data-pane="browser"][hidden]` was already written for it.
@@ -395,6 +461,9 @@ rules are written in.
   timeline, not a scroll listener; without one it stays at opacity 0, which is
   today's hard edge. The `@supports` guard is load-bearing — a zero-duration
   animation would otherwise pin it visible.
+- The reading column's grips draw nothing at rest and appear under the pointer, on keyboard focus and while
+  dragging. A line standing in an empty conversation reads as a rendering fault; the 7px hit area and the
+  `col-resize` cursor are what say the edge moves, so the grip stays reachable without being drawn.
 - The reading column is centred rather than right-aligned. Before the column had
   a ceiling the two were the same thing; once it narrowed they parted, and at
   1920 a right-aligned column leaves four hundred pixels on the left while the
@@ -411,7 +480,25 @@ rules are written in.
   keeps the reading width, where the line being typed stays one glance. The
   full-all measure is the opt-in that moves `--column` with it, for a reader who
   wants the composer on the same edges as the transcript.
-- Below 680px both columns take the phone rule instead (see *Phones*).
+- Custom percentage sets `--doc`, `--column` and `--wide` from
+  `--measure-width`: 30–100% of the conversation pane, with rail clearance.
+- Settings → Appearance → Size → Line width offers presets and a 1% slider,
+  initially 80%. `desktop.appearance.width_percent` persists independently of
+  `desktop.conversation_width`, so selecting a preset retains the custom value.
+- An unchanged effective percentage stays unset in the stored configuration.
+- Only custom mode shows the conversation-and-composer hint; presets retain
+  the prose-width guidance for code, commands and tool output.
+- The composer is a `conversation` container as well as the pane: toolbar labels
+  respond to the width of the composer, including a custom percentage, rather
+  than assuming it fills the pane.
+- The default reading-width composer retains mode and workspace labels: labels
+  retire at 720px of actual composer space rather than at the pane's old 780px.
+- The workspace control remains available even below 360px of composer space.
+  Model and effort labels shrink together before the toolbar wraps below 280px;
+  compacting labels must not remove access to workspace configuration.
+- Below 760px the transcript and composer take the phone width instead. The
+  populated flow selector must retain enough specificity to override its
+  percentage width, not just the empty conversation's rule.
 - Docking the agent's browser puts the pane on a grid, and the browser's column
   spans the body's row and the composer's. Inside the conversation column `100%`
   is that column, so the composer's own centring keeps it off the divider, and
@@ -423,9 +510,11 @@ rules are written in.
   off screen are read by nobody. Settled cards mount in blocks and an unseen
   block leaves the DOM entirely, holding its place with the height last measured.
   Inside a block a second layer of `content-visibility` skips layout and paint
-  for the part of it that is off screen. The last card is excluded: the one being
-  written changes height every frame, and a structural pseudo-class cannot pick
-  it without invalidating its siblings.
+  for the part of it that is off screen. The live assistant card is excluded:
+  it changes height every frame. A structural pseudo-class cannot pick it
+  without invalidating its siblings.
+- Pending user input does not settle the live assistant card. Find that card
+  before the queued rows so streamed deltas stay outside the cached blocks.
 - `auto` remembers a card once it has been laid out; the fallback height is what
   a card the reader has never reached is assumed to be. `display: contents` on
   the frame between block and card keeps the card the block's child everywhere
@@ -783,74 +872,34 @@ what exists.
   mixed text. The "get a key" entry sits at the label's right end with tracking
   zeroed, because the label's .06em is for Latin small labels.
 
-## The settings sheet
+## Full-screen settings
 
-- One title bar exists — `.chrome` — and it owns the window buttons and the drag
-  region; this layer starts below it, so the window buttons still work while
-  settings is open.
-- The backdrop dims and softens but stays thin: the sheet over it is glass, and
-  what shows through glass has to be light.
-- A floating layer fades in rather than sliding: a full-bleed blurred backdrop
-  shows its edge the moment it moves. The sheet is conditionally rendered, so it
-  had an entrance and no way out — it simply stopped existing. A view transition
-  gives it both ends. Only the named element takes part; without naming the root
-  explicitly, every swap also cross-fades the whole window.
-- The change preview uses the same pair — a dimmed, blurred backdrop and a
-  raised surface starting below the title bar — for the same reason, including
-  the same view transition. The diff inside it drops the top margin it carries
-  for use inside a card, where it is one element among several; here it is the
-  only content.
-- A very faint gilt line under the header says this is the window's own thing,
-  not content.
-- The search entry sits beside the title. That position used to hold one
-  explanation addressed to two of the three tiers; that sentence now lives on
-  each settings block (`.apply`). Results are laid under the header without
-  repainting settings itself: looking for something should not take away the
-  page you are reading.
-- What changing a setting costs is a fact, not a warning: one colour for all
-  three tiers, only lighter than body text. What deserves colour is a present
-  state such as "cannot be changed while a turn is running".
-- A search landing flashes once: it is navigation feedback, not a changed
-  setting.
-- The nav column is 224px because of the Chinese names: "Tools and permissions"
-  needs 138px at that width while a row leaves the name 99.6px. The extra 16px
-  does not close the gap but decides how many characters of the value survive
-  beside it. It is named `.navsec`, not `.navgrp`: the rail already owns that
-  name for its columns of buttons.
-- The nav doubles as a readout: the current value hangs at the right, so opening
-  settings shows at a glance what this session runs under — which was the only
-  reason the separate status bar existed.
-- The value gives up its width first. Chinese names fit this column and English
-  ones do not, and a row that truncates the name says nothing. The name's basis
-  is its content width rather than 0: at 0 the row never "overflows", the name
-  simply takes what is left and is clipped, and the value is never asked to
-  yield. The value's shrink factor is 99, not 1: with both shrinkable the browser
-  splits the overflow in proportion to their bases and takes a slice off the name
-  too — 38px off "工具与权限" in the English build.
-- A bar props the selected row up from the left. In a column of equal pills a
-  fill alone gives out on one side or the other.
-- `.nv` is real information, not decoration: `--ghost` at 10.5px measures 2:1 and
-  cannot be read.
-- The settings column hugs the nav rather than centring: with only a left rail,
-  centring suspends the content as an island. 760px is a reading measure for
-  prose; the extensions page is a table of five columns and is the one page
-  widened, or its descriptions are clipped.
-- Changing section is one navigation: what changes is the column, not each block
-  arriving separately. Four blocks each flying in is four announcements of "here
-  is something new" when nothing happened — you walked to another page. The
-  section mark is the section's mark, not its state: it appears on every page, so
-  tinting it amber says every page needs you.
-- A state is said in the vocabulary of the separation it modifies: with no line
-  to tint, hover lifts the fill and focus rings.
-- The advanced fold hides three complete settings blocks, not a note, so its
-  summary is drawn at a settings row's weight. Collapsed, `.ds` says whether
-  anything inside has been changed: hiding a setting that is in force leaves the
-  page disagreeing with the window.
-- The page heading says where you are; block headings stay strong enough to scan
-  the individual decisions. A command named in a note is set in the interface's
-  own mono, because a bare `<code>` inherits the browser's default family.
+- Settings fills the application window and owns a draggable header with a
+  labelled return action and native window controls. The header remains outside
+  the settings scroller and search results, inside its focus boundary.
+- Desktop navigation stays 240px wide. Content uses the remaining width with
+  fixed 24px side gutters; every section card fills one column without a cap.
+  Phone navigation becomes a horizontal strip with 14px content gutters.
+- Categories keep their editors expanded. Pill navigation scrolls below the
+  sticky index without replacing editors or discarding drafts. Leaving a
+  category retains the existing unsaved-change guard.
+- Page, card and group headings use distinct sizes; groups use h4 beneath card
+  h3 headings. Descriptions wrap and related controls share a card.
+- `settings-fullscreen.mjs` checks every category in both schemes and widths,
+  including enlarged text; `settings-page-column.mjs` checks pill landing.
+
+- Search overlays the content column while preserving its editors. Results use
+  a full-width name followed by wrapping category, scope and effect metadata.
+- Scope and effect are facts with neutral styling. Landing briefly marks the
+  located setting; changing category resets only the content scroller.
+- Navigation labels keep their content width before secondary counts yield.
+  Search aliases never become separate settings or controls.
 
 ## Settings rows
+
+Log paths and account notes wrap within their rows, including long unbroken
+paths at enlarged text sizes. Their content never relies on the card gutters
+to absorb horizontal overflow.
 
 - One option per row, shared with the ask card as one control: two copies drift
   apart. `.prow`'s only differences are its own disabled and danger states.
@@ -895,12 +944,15 @@ what exists.
 
 ## Version list
 
-- The list is one grid and each row a subgrid of it, so version, description,
-  date and action are columns every row shares: a date lines up with the dates
-  around it however long the status beside it is.
+- The list is one grid and each row a subgrid of it, sharing version,
+  description, release notes, date and action columns. Notes have their own
+  content-sized track; descriptions ellipsize before reaching the notes button,
+  even when a download status widens the shared action column.
+- The notes button stays on the first line despite following the action in DOM
+  order. Below 600px it spans the list on its own line.
 - Measuring in script would lag a frame behind every progress update.
-- The action column is the only one that shrinks below its content: a long
-  action ellipsizes rather than pushing the date or overflowing the card.
+- Descriptions and actions can shrink below their content; long text ellipsizes
+  rather than pushing the date or overflowing the card.
 - Below 600px of list there is no action column. A status that stays on screen
   (`data-keep`: downloading, ready) takes a second line of its own: a progress
   figure cut to "Download…" says nothing.
@@ -912,6 +964,10 @@ what exists.
   and the description keeps at least its longest word and wraps.
 - A phone's settings sheet is the screen's width; a description cut to one
   glyph and an ellipsis reads as nothing.
+- `perf/versions-row.mjs` checks non-overlap and row containment in English and
+  Chinese across the 600px breakpoint, with notes open and closed, for idle,
+  update download, rollback download, signature verification and restart-ready
+  states.
 
 ## Adding a source
 
@@ -1105,6 +1161,14 @@ what exists.
 - Sub-agents and background jobs are readings about this turn, so they sit with
   the turn's other readings at the right end of the run rail rather than in a
   panel of their own above it.
+A sub-agent row, by the list's own width:
+
+- Wide: one line holding the name, the task, the model chip and the status.
+- Below 460px: the name and status stay on the first line, the task has the
+  second to itself, and the model chip the third.
+- Why: the name, chip and status are content-sized and the task took what was
+  left, so it was the first thing to disappear at the widths where a person
+  most needs to tell two rows apart.
 - The detail is inside the same anchor as the reading, which is what lets hover
   and keyboard focus reach it. A click pins it: a panel that closes when the
   pointer leaves is one nobody can scroll.
@@ -1498,12 +1562,15 @@ what exists.
 - A disabled host dims its glyph (`> .studio-icon`), never itself: opacity
   multiplies down the tree, so a dimmed button would fade the tooltip that
   explains why it is disabled.
+- A tip opens towards the middle when its button closes a row. `left: 0` suits
+  the composer; `.other-field` ends its row at the card's edge, where the same
+  anchor runs the tip past the column that clips it.
 - `perf/tooltip.mjs` measures both in Chromium; `controltip.test.ts` pins the
   rules statically.
 
 ## Dialogs centre on the window
 
-- A veil (settings, feedback, a full screenshot, a checkpoint preview, a
+- A veil (feedback, a full screenshot, a checkpoint preview, a
   sub-agent transcript) starts below the title bar so the bar stays usable.
 - Centred in that box alone, a dialog would sit half a bar below the window's
   middle, which reads as off balance against the whole window.
@@ -1511,12 +1578,13 @@ what exists.
   bar, so the box it centres in is symmetric about the window's middle. A border
   rather than padding because padding on these veils is set per breakpoint, and
   percentage heights inside then leave room for it on their own.
-- The phone layout (`data-fold~="scene"`) shows settings full screen, so it is
-  excluded.
+- The phone layout (`data-fold~="scene"`) is excluded. Settings owns a full
+  screen at every width and is outside the dialog-centering selector.
 
-## The feedback veil
+## Feedback veil
 
-- `.fbk-veil` is a flat scrim, not a blurred backdrop.
+- `.fbk-veil` uses a flat, 93% page-colour scrim in both themes without
+  filtering the live content on every frame.
 - A backdrop filter over the whole window is redone every frame while anything
   beneath it moves; a running turn's spinners are enough.
 - The scrim is opaque enough that what shows through reads as dimmed, which is
@@ -1532,6 +1600,19 @@ what exists.
 - The row actions (`+`, `…`, refresh) are revealed on hover or focus, 22px, outlined, and share one hover, press, expanded and busy state, whichever row they sit on. Remote host actions are always drawn and outline only on those states.
 - Every row's last action ends on the same edge: the machine row keeps a 15px right margin like a project row, so a machine's `+` sits over a project's `…`.
 
+## Session rows
+
+- The title takes every pixel the row's visible content leaves it. The age sits against the row's right padding and the earlier-versions badge beside it; nothing is held back on the right for a control that is not showing.
+- The hover buttons (archive) take no width until the row is hovered or focused, then 24px plus 6px; on a device without hover they are always drawn.
+- Taking the room only while shown means the title shortens when the buttons appear, never before. Pinning stays an overlay at the left, so the pin never moves the title.
+- The unread dot takes the age's place in normal flow, before the versions or legacy badge. It stays visible beside hover actions without overlay spacing; clearing canonical unread restores the original age.
+- A legacy `margin-right: 44px` on the age made room for a delete button the rail has long since hidden; the rail's rule sets it to zero.
+- The current session reads as current in its fill and a 1px neutral outline, never in a state colour. The fill is a 13% text tint against hover's 4%.
+- The outline is drawn inside the border box (`outline-offset: -1px`): the row's transparent 2px left border would push an inset shadow off the edge.
+- Hovering the selected row changes neither the fill nor the outline; keyboard focus swaps the outline for the focus ring.
+- `perf/session-selected-row.mjs` holds the contrast floors in a real browser, light and dark: 1.2 over a plain row, 1.12 over a hovered one.
+- `perf/sessionrows.mjs` measures this in a real browser: with no button showing, a row with an age leaves at most 2px (8px with a badge) of its right side unused, and the buttons take no width at rest.
+
 ## Session rename dialog
 
 - Double-clicking a sidebar session title or a tab starts inline editing.
@@ -1545,6 +1626,10 @@ what exists.
   the edited title; pending requests disable all editing and dismissal.
 - The native dialog owns focus containment and the backdrop. Its colours follow
   the active light or dark palette.
+- Typography follows the shared modal hierarchy: `--fs-title`/`--w-semi` for
+  the heading and `--fs-ui`/`--w-reg` for hints, input, errors and actions.
+  Interface size and weight preferences apply at every width; narrow screens
+  retain the same type roles rather than introducing another font size.
 
 ## Card shell
 
@@ -1584,6 +1669,7 @@ what exists.
 - Project headings have no separate chevron. Clicking a heading or using the tree arrow keys toggles its conversations; known empty projects do not advertise expansion. The heading toolbar switches all projects together, while search reveals matching conversations independently of saved folds.
 - The project toolbar keeps collapse/expand beside the label and open-project plus and overflow at the right. The plus opens the common local/SSH location picker; project-row chat icons create conversations. Empty lists retain a text entry.
 - Each project previews five recent sessions and keeps an older active/opening session visible. Search and explicit scopes show their matches. Show more reveals loaded rows and uses the existing bounded kernel paging path.
+- Recent stays in the project toolbar rather than adding a fifth session segment. Its modal shows session identity, owning project and activity age. A separate page-status line keeps the three footer buttons on one row at phone widths.
 - Time metadata comes only from canonical last-active timestamps. Loaded/total session counts remain available to assistive technology without visible badges.
 - The sidebar defaults to 316px, respects saved widths and retains its existing 232px floor. Folder glyphs, titles, action slots and conversation indents align across environments. Hover actions reserve their space.
 - The diagonal toolbar glyphs reuse Tabler's MIT-licensed [collapse][tabler-collapse] and [expand][tabler-expand] paths through the existing Studio icon component.
@@ -1613,7 +1699,64 @@ what exists.
 - The badge has a transparent fill, a 1px `--hair` border and `--muted` text, so it reads as a label and not as a notice; its outer size is unchanged.
 - The badge is hidden at 760px and below. The wordmark box is cropped to its drawn width so the badge sits next to the letters, not next to the asset's padding.
 
+## Composer context
+
+- The Agent mode selector sits at the left of the top row; run status and token counts align at the right and wrap below on narrow panes. Controls remain outside the live status region; the input toolbar keeps task actions, model and execution settings.
+- The row and composition controls wrap independently when space is constrained. Long composition names truncate inside the selector; diagnostics wrap without widening the composer.
+- Preset editor and identifier controls share field tokens in `composition-presets.css`; the composer row remains in `app.css`. The row is mounted only after the person enables the mode picker; otherwise the original run status is rendered directly.
+- Composition selection and management share one menu: choices show source and capability notes; the separated footer opens management. Started conversations keep the same trigger with lock details inside the menu, and choices explicitly create another conversation.
+- The trigger shows only the mode name and arrow. Source and lock state remain in its accessible name, tooltip and menu; they do not widen the trigger.
+- Preset management separates two built-in mode cards from custom presets. Card selection inspects a definition; setting a default affects new conversations and never switches the active binding.
+- Open floating controls follow responsive fold changes and recheck their anchor after layout transitions finish; window resize alone precedes the body observer's fold publication.
+
+- Preset module selection uses one anchored, scroll-bounded checkbox popover with source groups, search, group selection and current-result selection. It stays open for repeated choices and returns focus on dismissal.
+- Source groups come from the module catalog; older hosts without provenance use an unclassified group. Selection edits retain existing parameter drafts. Selecting all does not change the inheritance mode.
+
 ## Side question
 
 - The panel stays anchored above its own composer. Collapsing it leaves a header with separate expand and close controls so the conversation can be read without discarding the side question.
 - The mounted content keeps its draft, quotes, answers and pending request while collapsed. Errors, quotes and replies share the scroll region; the input stays outside it.
+
+## Collapsed thinking
+
+- Thinking expansion and collapsed previews are independent display preferences. Folding presets change expansion only; manual disclosure choices keep their priority.
+- The optional preview occupies one line below the header, with a left rule and width-based ellipsis. It shows the opening text, including during streaming, rather than following the newest tokens.
+- The preview remains inside the disclosure summary so it is visible and clickable while collapsed. Expanded reasoning replaces it; the settings demonstration uses the same preview styling.
+
+## Collapsed plan progress
+
+- Appearance → Conversation display offers “Show collapsed plan progress,” off by default and persisted on this machine. Changing it immediately updates mounted plan cards.
+- A nonempty collapsed plan draws the expanded plan's `.prog2` track below its summary, using completed steps over total steps from `stepDone`. Pending and running steps do not count as complete.
+- Opening the card replaces the optional track with the existing expanded progress. Goal-only, empty and hidden cards have no progress track; collapse, Escape, outside dismissal and focus return remain unchanged.
+
+## Provider form fields
+
+- A compound input gives its editable text the space left after the unit label.
+  Only standalone setting-row and threshold controls use a fixed numeric width.
+- Provider inputs and selects share a 32px height. Model names occupy their own
+  row; capacity and price fields fill the remaining grid width. Container queries
+  reduce columns using the form's available width and scaled text size.
+- Billing choices use short names, with their meaning explained beneath the
+  picker. The provider form's selects fill their column and reserve arrow space.
+- `provider-fields.mjs` checks full numeric values, inheritance hints, currency
+  and billing choices at wide, intermediate and phone widths, both languages,
+  both schemes and enlarged text.
+
+## Sidebar tool card
+
+- The footer keeps Settings and Feedback as labelled rows aligned at the left.
+  Enabled shortcuts appear in a card with library icons and names, preserving
+  their saved order and visibility. Hiding every shortcut removes the chevron.
+- Hover waits briefly before opening and closing so the pointer can cross to
+  the card. Click and keyboard activation also work; Escape restores focus.
+  The portaled card follows its anchor and stays inside the viewport.
+
+## Display math
+
+- A display formula scrolls sideways when it is wider than the column, which
+  makes its vertical overflow hidden as well. KaTeX draws raised exponents, tall
+  delimiters and big-operator limits past the line box, so the block carries
+  `.6em` of padding above and below and only `.2em` of margin: the clip edge
+  sits outside everything a formula draws, and the gap between blocks is
+  unchanged to the eye. Padding on one side only leaves the other flush with
+  the clip.

@@ -3,8 +3,8 @@ import { t } from "../../i18n";
 export type Remembered = "session" | "always";
 
 const LABEL: Record<Remembered, string> = {
-  session: "本会话允许此类操作，不再询问",
-  always: "始终允许此类操作，不再询问",
+  session: "chat.allow_this_kind_for_this",
+  always: "chat.always_allow_this_kind_stop",
 };
 
 /** The quieter half of a prompt's footer: the choices that answer this question
@@ -25,20 +25,31 @@ export function RememberChoice({ options, target, busy, disabled, onChoose }: {
       {options.map((choice) => (
         <button key={choice} className="btn" data-weak="" data-action="decision.tool" data-target={target} data-value={choice}
           aria-describedby={`remember-where-${target}`} disabled={disabled} onClick={() => onChoose(choice)}>
-          {busy === choice ? t("正在提交…") : t(LABEL[choice])}
+          {busy === choice ? t("common.submitting") : t(LABEL[choice])}
         </button>
       ))}
     </>
   );
 }
 
-/** Where the remembered choices live, as one sentence for the footer's note. */
-export function RememberWhere({ options, target }: { options: readonly Remembered[]; target: string }) {
+const SESSION_KEPT = "chat.allow_for_this_session_lasts";
+
+// Where an always answer is kept, for the questions that do not write a
+// permission rule. Keyed on the tool id the kernel puts on the card.
+const ALWAYS_KEPT_AT: Record<string, string> = {
+  paid_search: "chat.always_allow_adds_this_paid",
+  network_egress: "chat.always_allow_adds_this_domain",
+  mcp_signin: "chat.always_allow_records_this_sign",
+};
+
+const ALWAYS_KEPT_AS_RULE = "chat.always_allow_is_saved_as";
+
+/** Where the remembered choices live, as one sentence for the footer's note.
+ *  "Always" is a permission rule for an ordinary tool and something else for the
+ *  questions in ALWAYS_KEPT_AT, so the sentence follows the tool. */
+export function RememberWhere({ options, target, tool }: { options: readonly Remembered[]; target: string; tool?: string }) {
   if (options.length === 0) return null;
-  const text = options.includes("always")
-    ? options.includes("session")
-      ? "“本会话允许”只在这次会话内有效，不写入磁盘；“始终允许”写入用户配置的权限规则，可在设置 → 工具与权限里撤销。"
-      : "“始终允许”写入用户配置的权限规则，可在设置 → 工具与权限里撤销。"
-    : "“本会话允许”只在这次会话内有效，不写入磁盘。";
-  return <div className="apv-note" id={`remember-where-${target}`}>{t(text)}</div>;
+  const always = (tool && ALWAYS_KEPT_AT[tool]) || ALWAYS_KEPT_AS_RULE;
+  const text = [options.includes("session") && SESSION_KEPT, options.includes("always") && always].filter((x): x is string => !!x).map((x) => t(x)).join(" ");
+  return <div className="apv-note" id={`remember-where-${target}`}>{text}</div>;
 }

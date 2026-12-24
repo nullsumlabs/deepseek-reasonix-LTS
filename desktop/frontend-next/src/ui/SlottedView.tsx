@@ -1,3 +1,4 @@
+import { StudioIcon } from "./StudioIcon";
 import { useRef, useState } from "react";
 import { t } from "../i18n";
 import type { ExtensionSurface } from "../port/wire";
@@ -28,11 +29,11 @@ export function SlottedView({
       <button
         ref={grip}
         className="movegrip"
-        aria-label={t("移动 {id} 的界面", { id: ext.pluginId })}
+        aria-label={t("app.move_id_s_view", { id: ext.pluginId })}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        ⋯
+        <StudioIcon name="more" />
       </button>
       {/* hidden rather than conditional: the menu has to stay in the DOM to have
           anything to animate on the way out. */}
@@ -46,13 +47,13 @@ export function SlottedView({
             aria-checked={here === slot.id}
             onClick={() => close(() => onMove(slot.id))}
           >
-            {slot.label}
+            {slot.label}{here === slot.id && <StudioIcon name="check" />}
           </button>
         ))}
         {/* Clearing hands the choice back to the extension rather than
             hiding the surface: it is a different act from moving it. */}
         <button role="menuitem" data-action="panel.delegate-placement" onClick={() => close(() => onMove(""))}>
-          {t("交还给插件")}
+          {t("app.hand_back_to_the_extension")}
         </button>
       </div>
     </div>

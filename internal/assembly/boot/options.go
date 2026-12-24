@@ -5,6 +5,7 @@ import (
 	"reasonix/internal/state/sessionstore"
 	"time"
 
+	"reasonix/internal/contract/agentcomposition"
 	"reasonix/internal/contract/config"
 	"reasonix/internal/platform/browser"
 	"reasonix/internal/platform/feedback"
@@ -32,7 +33,12 @@ import (
 // run/serve pass true so a missing key fails fast, chat/desktop false so the UI
 // is reachable before one is set.
 type Options struct {
-	ComputerDriver *computer.Driver
+	// SummarizeFolds keeps the model-written digest for a fold. Without it a
+	// fold moves the earlier conversation into a file the model reads back.
+	SummarizeFolds   bool
+	AgentComposition string
+	Composition      *agentcomposition.Binding
+	ComputerDriver   *computer.Driver
 	// Version is the host declaring a real installation, which is what lets an
 	// assembly record the last-known-good config snapshot recovery reads back.
 	Version        string
@@ -63,6 +69,9 @@ type Options struct {
 	// Interactive terminals must pass a private writer (or io.Discard) so
 	// background output cannot corrupt the TUI's raw mode.
 	Stderr io.Writer
+	// DiagnosticSink receives skill discovery warnings as renderer-managed notices.
+	// Nil preserves the noninteractive stderr destination.
+	DiagnosticSink event.Sink
 	// OnPhase receives completed assembly timings synchronously, including on a later failure.
 	OnPhase func(Phase)
 	// Project root for config, skills, memory, commands, hooks, and tool

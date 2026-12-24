@@ -27,16 +27,7 @@ var diffFoldLines = diffPreviewLines
 func renderItem(it *Item, width, shown int, hideRail bool) string {
 	switch it.Kind {
 	case ItemUser:
-		mark := "› "
-		if it.Steer {
-			mark = "↳ "
-		}
-		rows := strings.Split(termrender.Hardwrap(strings.TrimRight(it.Text, "\n"), max(width-5, 10)), "\n")
-		for i, r := range rows {
-			rows[i] = "  " + termrender.Accent(mark+r)
-			mark = "  "
-		}
-		return "\n" + strings.Join(rows, "\n")
+		return renderUser(it, width)
 	case ItemSay:
 		// Thinking with nothing said after it is a step, not an answer: it gets
 		// its marker and no speaker header.
@@ -77,6 +68,35 @@ func renderItem(it *Item, width, shown int, hideRail bool) string {
 		return termrender.Dim("  " + fmt.Sprintf(i18n.M.ChatWorkedForFmt, i18n.Elapsed(time.Duration(it.WorkedMs)*time.Millisecond)))
 	}
 	return ""
+}
+
+// renderUser draws the person's line and what came with it. A turn can carry
+// no words and still be a turn — the record says so by its image count — so
+// the attachment gets its own line rather than the row quietly disappearing.
+// Via is only ever set on a restored turn, and says which paired device the
+// line came from without touching the window's own rows.
+func renderUser(it *Item, width int) string {
+	mark := "› "
+	if it.Steer {
+		mark = "↳ "
+	}
+	var lines []string
+	if strings.TrimSpace(it.Text) != "" {
+		for r := range strings.SplitSeq(termrender.Hardwrap(strings.TrimRight(it.Text, "\n"), max(width-5, 10)), "\n") {
+			lines = append(lines, "  "+termrender.Accent(mark+r))
+			mark = "  "
+		}
+	}
+	if it.Images > 0 {
+		lines = append(lines, "  "+termrender.Dim(mark+fmt.Sprintf(i18n.M.ChatImageAttachedFmt, it.Images)))
+	}
+	if it.Via != nil {
+		lines = append(lines, termrender.Dim("  "+fmt.Sprintf(i18n.M.ChatFromDeviceFmt, it.Via.Ordinal)))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "\n" + strings.Join(lines, "\n")
 }
 
 // renderSayPart renders a stretch of an answer. Only the first stretch carries
@@ -341,13 +361,20 @@ func codedNoticeText(it *Item) string {
 		if _, ok := event.DecodeInboxUnrecovered(it.Detail); ok {
 			return i18n.M.NoticeInboxUnrecovered
 		}
-	case event.NoticeCodeJobFinished, event.NoticeCodeJobKilled:
+	case event.NoticeCodeCompactionTelemetry:
+		if text, ok := compactionNoticeText(it.Detail); ok {
+			return text
+		}
+	case event.NoticeCodeJobStarted, event.NoticeCodeJobFinished, event.NoticeCodeJobKilled:
 		if p, ok := event.DecodeJobNotice(it.Detail); ok {
 			name := p.Label
 			if name == "" {
 				name = p.ID
 			}
-			if it.Code == event.NoticeCodeJobKilled {
+			switch it.Code {
+			case event.NoticeCodeJobStarted:
+				return fmt.Sprintf(i18n.M.NoticeJobStartedFmt, name)
+			case event.NoticeCodeJobKilled:
 				return fmt.Sprintf(i18n.M.NoticeJobKilledFmt, name)
 			}
 			return fmt.Sprintf(i18n.M.NoticeJobFinishedFmt, name)
@@ -444,4 +471,23 @@ func videoDetail(v eventwire.VideoShown) string {
 		detail += fmt.Sprintf(" · %.1fs", float64(v.DurationMs)/1000)
 	}
 	return detail
+}
+
+// compactionNoticeText words a finished fold from its typed payload, or reports
+// false for a Detail that is not one so the kernel's own text stays.
+func compactionNoticeText(detail string) (string, bool) {
+	p, ok := event.DecodeCompactionNotice(detail)
+	if !ok {
+		return "", false
+	}
+	how := p.Mode
+	switch p.Mode {
+	case "summarized":
+		how = i18n.M.CompactionHowSummarized
+	case "degraded":
+		how = i18n.M.CompactionHowDegraded
+	case "archived":
+		how = i18n.M.CompactionHowArchived
+	}
+	return fmt.Sprintf(i18n.M.NoticeCompactionFmt, how, p.SourceTokens, p.ProjectionTokens), true
 }

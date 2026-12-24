@@ -20,15 +20,18 @@ const (
 	tsRemoteFile    = "desktop/frontend-next/src/port/remote.ts"
 	tsSessionFile   = "desktop/frontend-next/src/port/session.ts"
 	tsSubagentFile  = "desktop/frontend-next/src/port/subagent.ts"
+	tsProcessFile   = "desktop/frontend-next/src/port/process.ts"
 	tsVersionFile   = "desktop/frontend-next/src/port/version.ts"
 	tsModelFile     = "desktop/frontend-next/src/port/model.ts"
 	tsMcpFile       = "desktop/frontend-next/src/port/mcp.ts"
+	tsScheduleFile  = "desktop/frontend-next/src/port/schedule.ts"
 	tsReplayFile    = "desktop/frontend-next/src/port/surface_replay.ts"
 	tsShellFile     = "desktop/frontend-next/src/port/shell.ts"
 	tsShareFile     = "desktop/frontend-next/src/port/share.ts"
 	tsProviderFile  = "desktop/frontend-next/src/port/provider.ts"
 	tsFeedbackFile  = "desktop/frontend-next/src/port/feedback.ts"
 	tsWorkspaceFile = "desktop/frontend-next/src/port/workspace.ts"
+	tsTerminalFile  = "desktop/frontend-next/src/port/terminal.ts"
 	tsLookFile      = "desktop/frontend-next/src/port/look.ts"
 	tsHubFile       = "desktop/frontend-next/src/port/hub.ts"
 	tsMuxFile       = "desktop/frontend-next/src/port/mux.ts"
@@ -37,12 +40,25 @@ const (
 	tsSurfaceFile   = "desktop/frontend-next/src/ui/surface/spec.ts"
 )
 
+// tuiInboxFile is where the terminal re-declares the kernel's inbox wire types
+// by hand. One file holds both the listing and its entries.
+const tuiInboxFile = "internal/frontend/tui/client_inbox.go"
+
 // mirroredWireTypes are the Go types the desktop keeps a second, hand-written
 // copy of: the graph, whose consumers all fold the same deltas, and the sandbox
 // editor, which draws a security posture a field it cannot read would get
-// wrong. Declared and not inferred, for the reason the sensitive paths are: no
-// spelling tells a mirrored contract from a struct with json tags.
-var mirroredWireTypes = []wireMirror{
+// wrong. Declared and not inferred: no spelling tells a mirrored contract from
+// a struct with json tags. Two files only so neither outgrows the line ceiling.
+var mirroredWireTypes = slices.Concat(mirroredWireTypesHead, mirroredWireTypesTail)
+
+// mirroredWireTypesHead is the table's first half; wireparity_table.go holds
+// the rest.
+var mirroredWireTypesHead = []wireMirror{
+	{"internal/frontend/serve/workspace_files.go", "workspaceFile", tsWorkspaceFile, "WorkspaceFile"},
+	{"internal/base/workspacefile/file.go", "Ref", tsWorkspaceFile, "FileRef"},
+	{"internal/base/workspacefile/file.go", "Info", tsWorkspaceFile, "PreviewInfo"},
+	{"internal/contract/delivery/delivery.go", "File", tsWorkspaceFile, "DeliveredFile"},
+	{"internal/frontend/serve/side.go", "SideProgress", "desktop/frontend-next/src/port/side.ts", "SideProgress"},
 	{"internal/platform/worktree/source.go", "Source", tsWorkspaceFile, "WorktreeSource"},
 	{"internal/frontend/serve/workspace_source.go", "worktreeSourcesView", tsWorkspaceFile, "WorktreeSources"},
 	{"internal/frontend/serve/workspace_source.go", "worktreeSelection", tsWorkspaceFile, "WorktreeSelection"},
@@ -100,12 +116,17 @@ var mirroredWireTypes = []wireMirror{
 	{"internal/frontend/serve/todos.go", "todoItem", tsSessionFile, "HostTodo"},
 	{"internal/frontend/serve/session_usage.go", "SessionUsage", tsSessionFile, "SessionUsage"},
 	{"internal/frontend/serve/jobs.go", "JobOutput", tsSessionFile, "JobOutput"},
+	{"internal/frontend/serve/history.go", "ToolOutputPage", tsSessionFile, "ToolOutputPage"},
 	// The background-job list. A name or full command the page cannot read is
 	// a task it can only call by its short preview.
 	{"internal/tools/jobs/jobs_view.go", "View", tsSessionFile, "JobEntry"},
 	{"internal/frontend/serve/subagents.go", "subagentRunView", tsSubagentFile, "SubagentRun"},
+	// What the session has running now. A state or cause the page cannot read is
+	// work drawn as running that is waiting on something.
+	{"internal/frontend/serve/processes.go", "processView", tsProcessFile, "ProcessEntry"},
 	{"internal/frontend/serve/subagents.go", "subagentTranscriptView", tsSubagentFile, "SubagentTranscript"},
 	{"internal/frontend/serve/session_usage.go", "SourceUsage", tsSessionFile, "SourceUsage"},
+	{"internal/frontend/serve/session_usage.go", "ColdStartUsage", tsSessionFile, "ColdStartUsage"},
 	// The agent's tabs. The target id is what the window draws a view by, so a
 	// tab the page cannot read one for is a tab it cannot show.
 	{"internal/platform/browser/session.go", "TabInfo", tsSessionFile, "BrowserTab"},
@@ -114,6 +135,8 @@ var mirroredWireTypes = []wireMirror{
 	// use_capability where the live one drew what it reached.
 	{"internal/frontend/serve/history.go", "historyToolCall", tsSessionFile, "HistoryToolCall"},
 	{"internal/frontend/serve/history.go", "historyMessage", tsSessionFile, "HistoryMessage"},
+	{"internal/frontend/serve/history_page.go", "historyPageResponse", tsSessionFile, "HistoryPage"},
+	{"internal/frontend/serve/history_page.go", "historyPageToolContext", tsSessionFile, "HistoryToolContext"},
 	// Who can reach this window from another device. A device the page cannot
 	// list is one the person at the window cannot see to disconnect.
 	{"internal/frontend/serve/device_share.go", "ShareStatus", tsShareFile, "ShareStatus"},
@@ -131,6 +154,9 @@ var mirroredWireTypes = []wireMirror{
 	{"internal/session/control/write_lease_settings.go", "WriteLeaseSettings", tsBoundaryFile, "WriteLeaseSettings"},
 	{"internal/session/control/plan_approval_settings.go", "PlanApprovalSettings", tsBoundaryFile, "PlanApprovalSettings"},
 	{"internal/session/control/default_mode_settings.go", "DefaultModeSettings", tsBoundaryFile, "DefaultModeSettings"},
+	{"internal/session/control/present_files_settings.go", "PresentFilesSettings", tsBoundaryFile, "PresentFilesSettings"},
+	{"internal/session/control/tool_settings.go", "ToolSettings", tsBoundaryFile, "ToolSettings"},
+	{"internal/session/control/tool_settings.go", "ToolSetting", tsBoundaryFile, "ToolSetting"},
 	{"internal/session/control/peer_settings.go", "PeersSettings", tsBoundaryFile, "PeersSettings"},
 	{"internal/session/control/peer_settings.go", "PeerReleased", tsBoundaryFile, "PeerProject"},
 	{"internal/session/control/mods.go", "ModStatus", tsBoundaryFile, "ModStatus"},
@@ -176,11 +202,21 @@ var mirroredWireTypes = []wireMirror{
 	{"internal/session/control/progress_watch_settings.go", "ProgressWatchSettings", tsBoundaryFile, "ProgressWatchSettings"},
 	{"internal/session/control/changed_files_settings.go", "ChangedFilesSettings", tsBoundaryFile, "ChangedFilesSettings"},
 	{"internal/session/control/observability_settings.go", "ObservabilitySettings", tsBoundaryFile, "ObservabilitySettings"},
+	{"internal/session/control/schedules.go", "ScheduleDraft", tsScheduleFile, "ScheduleDraft"},
+	{"internal/session/control/schedules.go", "ScheduleView", tsScheduleFile, "ScheduleView"},
+	{"internal/session/control/schedules.go", "ScheduleRunView", tsScheduleFile, "ScheduleRunView"},
+	{"internal/session/control/schedules.go", "SchedulePolicyView", tsScheduleFile, "SchedulePolicyView"},
+	{"internal/session/control/schedules.go", "ScheduleBoard", tsScheduleFile, "ScheduleBoard"},
+	{"internal/session/control/schedules.go", "ScheduleFolder", tsScheduleFile, "ScheduleFolder"},
+	{"internal/session/control/schedules.go", "ScheduleCurrent", tsScheduleFile, "ScheduleCurrent"},
+	{"internal/session/control/schedules.go", "SchedulePreview", tsScheduleFile, "SchedulePreview"},
+	{"internal/session/control/schedules.go", "SchedulePendingView", tsScheduleFile, "SchedulePendingView"},
+	{"internal/session/control/schedules.go", "ScheduleResultView", tsScheduleFile, "ScheduleResultView"},
 	{"internal/session/control/fold_work_settings.go", "FoldWorkSettings", tsBoundaryFile, "FoldWorkSettings"},
+	{"internal/session/control/changed_settings.go", "ChangedSettings", tsBoundaryFile, "ChangedSettings"},
 	{"internal/session/control/ask_timeout.go", "AskTimeoutSettings", tsBoundaryFile, "AskTimeoutSettings"},
 	{"internal/session/control/session_ref_settings.go", "SessionRefSettings", tsBoundaryFile, "SessionRefSettings"},
 	{"internal/session/control/auto_archive.go", "AutoArchiveSettings", tsBoundaryFile, "AutoArchiveSettings"},
-	{"internal/session/control/receipt_settings.go", "ReceiptSettings", tsBoundaryFile, "ReceiptSettings"},
 	{"internal/frontend/serve/notifications.go", "NotifyPrefs", tsPortFile, "NotifyPrefs"},
 	{"internal/frontend/serve/notifications.go", "PhoneNotifyPrefs", tsPortFile, "PhoneNotifyPrefs"},
 	{"internal/frontend/serve/share_phones.go", "PhoneView", tsShareFile, "PhoneView"},
@@ -198,10 +234,10 @@ var mirroredWireTypes = []wireMirror{
 	{"internal/frontend/serve/hub_mux.go", "muxOpened", tsMuxFile, "MuxOpened"},
 	{"internal/frontend/serve/hub_mux.go", "muxAttachRequest", tsMuxFile, "MuxAttachRequest"},
 	{"internal/frontend/serve/hub_mux.go", "muxEnvelopeView", tsMuxFile, "MuxEnvelope"},
-	{"internal/frontend/serve/hub_tree.go", "treeSession", tsHubFile, "TreeSession"},
+	{"internal/frontend/serve/hub_tree_types.go", "treeSession", tsHubFile, "TreeSession"},
 	// The folder's true size beside the rows loaded. A window that cannot read
 	// the total labels a truncated list as the whole history.
-	{"internal/frontend/serve/hub_tree.go", "treeWorkspace", tsHubFile, "TreeWorkspace"},
+	{"internal/frontend/serve/hub_tree_types.go", "treeWorkspace", tsHubFile, "TreeWorkspace"},
 	// A session the import left in place. The reason code is what the window
 	// words the explanation from; a code it cannot read is a skipped session
 	// reported as nothing more than a count.
@@ -240,6 +276,8 @@ var mirroredWireTypes = []wireMirror{
 	{"internal/frontend/serve/providers.go", "protocolView", tsProviderFile, "Protocol"},
 	{"internal/frontend/serve/provider_presets.go", "providerPresetView", tsProviderFile, "ProviderPreset"},
 	{"internal/frontend/serve/provider_check.go", "providerCheck", tsProviderFile, "ProviderCheck"},
+	{"internal/model/providerhealth/check.go", "Reading", tsProviderFile, "ProviderHealth"},
+	{"internal/session/control/provider_health.go", "ProviderHealthSettings", tsProviderFile, "ProviderHealthSettings"},
 	{"internal/frontend/serve/providers.go", "providerRemovalView", tsProviderFile, "ProviderRemoval"},
 	{"internal/frontend/serve/provider_check.go", "providerModelCheck", tsProviderFile, "ProviderModelCheck"},
 	{"internal/frontend/serve/settings.go", "modelEntry", tsModelFile, "ModelEntry"},
@@ -250,6 +288,7 @@ var mirroredWireTypes = []wireMirror{
 	// The report form draws what the kernel will send and reads back what
 	// became of it; a field the page cannot read is a status it cannot show.
 	{"internal/platform/feedback/types.go", "Env", tsFeedbackFile, "FeedbackEnvInfo"},
+	{"internal/platform/feedback/env_memory.go", "ProcessMemory", tsFeedbackFile, "FeedbackProcessMemory"},
 	{"internal/platform/feedback/types.go", "Limits", tsFeedbackFile, "FeedbackLimits"},
 	{"internal/platform/feedback/types.go", "Receipt", tsFeedbackFile, "FeedbackReceipt"},
 	{"internal/platform/feedback/types.go", "Item", tsFeedbackFile, "FeedbackItem"},
@@ -257,6 +296,10 @@ var mirroredWireTypes = []wireMirror{
 	{"internal/platform/feedback/types.go", "ReplyReceipt", tsFeedbackFile, "FeedbackReplyReceipt"},
 	{"internal/platform/feedback/types.go", "Mine", tsFeedbackFile, "FeedbackMine"},
 	{"internal/platform/feedback/types.go", "Promotion", tsFeedbackFile, "FeedbackPromotion"},
+	{"internal/platform/feedback/board.go", "Board", tsFeedbackFile, "FeedbackBoard"},
+	{"internal/platform/feedback/board.go", "BoardEntry", tsFeedbackFile, "FeedbackBoardEntry"},
+	{"internal/platform/feedback/board.go", "BoardRelease", tsFeedbackFile, "FeedbackBoardRelease"},
+	{"internal/platform/feedback/board.go", "BoardMe", tsFeedbackFile, "FeedbackBoardMe"},
 	{"internal/platform/feedback/types.go", "Profile", tsFeedbackFile, "FeedbackProfile"},
 	{"internal/platform/feedback/types.go", "EffectiveLimits", tsFeedbackFile, "FeedbackEffectiveLimits"},
 	{"internal/frontend/serve/feedback.go", "feedbackEnvView", tsFeedbackFile, "FeedbackEnv"},
@@ -270,6 +313,17 @@ var mirroredWireTypes = []wireMirror{
 	{"internal/session/control/commit.go", "CommitResult", tsWorkspaceFile, "CommitResult"},
 	{"internal/session/control/commit.go", "StageRequest", tsWorkspaceFile, "StageRequest"},
 	{"internal/platform/gitcommit/gitcommit.go", "File", tsWorkspaceFile, "CommitFile"},
+	{"internal/session/control/discard.go", "DiscardRequest", tsWorkspaceFile, "DiscardRequest"},
+	{"internal/session/control/git_push.go", "PushRequest", tsWorkspaceFile, "PushRequest"},
+	{"internal/platform/gitpush/plan.go", "Plan", tsWorkspaceFile, "PushPlan"},
+	{"internal/platform/gitpush/push.go", "Result", tsWorkspaceFile, "PushResult"},
+	{"internal/frontend/serve/changes.go", "gitRepoRow", tsWorkspaceFile, "GitRepoRow"},
+	{"internal/platform/terminal/terminal.go", "Info", tsTerminalFile, "TerminalInfo"},
+	{"internal/platform/terminal/shells.go", "Shell", tsTerminalFile, "ShellChoice"},
+	{"internal/frontend/serve/terminals.go", "terminalFrame", tsTerminalFile, "TerminalFrame"},
+	{"internal/frontend/serve/changes.go", "gitReposView", tsWorkspaceFile, "GitRepos"},
+	{"internal/platform/gitstatus/commitdetail.go", "CommitFile", tsWorkspaceFile, "GitCommitFile"},
+	{"internal/frontend/serve/git_commit_detail.go", "commitFilesView", tsWorkspaceFile, "GitCommitFiles"},
 	// The scale range the slider is drawn from: a bound the page cannot read
 	// would leave it a range of its own.
 	{"internal/frontend/serve/appearance.go", "zoomRangeView", tsLookFile, "ZoomRange"},
@@ -285,11 +339,57 @@ var mirroredWireTypes = []wireMirror{
 	// reader's own size and wallpaper. A field one side cannot read is absent.
 	{"internal/frontend/serve/themes.go", "themeView", tsLookFile, "ThemePack"},
 	{"internal/ext/theme/theme.go", "Background", tsLookFile, "ThemeBackground"},
+	{"internal/ext/theme/theme.go", "SurfaceOpacities", tsLookFile, "ThemeSurfaceOpacities"},
+	{"internal/ext/theme/theme.go", "SurfaceOpacity", tsLookFile, "ThemeSurfaceOpacity"},
 	{"internal/ext/theme/theme.go", "Sky", tsLookFile, "ThemeSky"},
 	{"internal/ext/theme/theme.go", "Recipes", tsLookFile, "ThemeRecipes"},
 	{"internal/ext/theme/install.go", "Installed", tsLookFile, "ThemeImport"},
 	{"internal/frontend/serve/appearance.go", "appearanceView", tsLookFile, "Appearance"},
 	{"internal/frontend/serve/appearance.go", "wallpaperView", tsLookFile, "Wallpaper"},
+}
+
+// partialWireMirrors are hand-written copies honestly smaller than the kernel's
+// struct: a terminal draws one row per entry and the page's outbox shows the
+// person's lines. Each pair names the fields it must carry and is compared both
+// ways over those only; a subset's failure mode is a field quietly dropped, and
+// the full-mirror list above is not relaxed for it.
+var partialWireMirrors = []partialWireMirror{
+	// What a surface reads to decide whose a queued line is, whether it may act
+	// on it, and whether the queue can be changed at all.
+	{"internal/state/sessioninbox/types.go", "InboxItemMeta", tuiInboxFile, "InboxItem",
+		[]string{"id", "intent", "state", "preview", "origin", "images", "blockCode", "blockReason"}},
+	{"internal/state/sessioninbox/types.go", "InboxSnapshot", tuiInboxFile, "InboxSnapshot",
+		[]string{"revision", "paused", "readonly", "recovered", "recoveredCount", "unrecovered", "items", "capacity"}},
+	{"internal/state/sessioninbox/types.go", "Capacity", tuiInboxFile, "InboxCapacity",
+		[]string{"items", "maxItems", "bytes", "maxBytes", "maxItemBytes"}},
+	// The page reads the same two types through its own hand-written copy. It
+	// omits the manifest fields neither surface draws, and must keep the ones
+	// its outbox decides from.
+	{"internal/state/sessioninbox/types.go", "InboxItemMeta", tsPortFile, "QueueItem",
+		[]string{"id", "intent", "origin", "state", "preview", "createdAt", "blockReason", "blockCode", "refs", "images"}},
+	{"internal/state/sessioninbox/types.go", "InboxSnapshot", tsPortFile, "Queue",
+		[]string{"revision", "paused", "readonly", "recoveredCount", "items", "capacity"}},
+	{"internal/state/sessioninbox/types.go", "Capacity", tsPortFile, "QueueCapacity",
+		[]string{"items", "maxItems", "bytes", "maxBytes"}},
+	// The terminal's copy of /history's tool call. Its card draws the arguments
+	// the proxy rewrote, so the record must carry the evidence too, or a
+	// reopened session shows the rewrite as the model's own.
+	{"internal/frontend/serve/history.go", "historyToolCall", "internal/frontend/tui/client.go", "HistoryToolCall",
+		[]string{"id", "name", "arguments", "argumentNormalization", "resolvedName", "capabilityId"}},
+	// The terminal's copy of /history's message. It draws no picture, but the
+	// count tells an image-only turn from host chrome, and via/modelRef are
+	// what a reload can no longer say once the reader drops them.
+	{"internal/frontend/serve/history.go", "historyMessage", "internal/frontend/tui/client.go", "HistoryMessage",
+		[]string{"images", "via", "modelRef"}},
+}
+
+// partialWireMirror is one declared subset: readerFile's readerType must carry
+// every name in fields, the writer must still send each, and the reader must
+// choose no name the writer never sends. What is left out is the point.
+type partialWireMirror struct {
+	writerFile, writerType string
+	readerFile, readerType string
+	fields                 []string
 }
 
 type wireMirror struct {
@@ -337,6 +437,16 @@ func (w *wireScan) observe(src *sourceFile) {
 			}
 		}
 	}
+	for _, m := range partialWireMirrors {
+		for _, side := range [][2]string{{m.writerFile, m.writerType}, {m.readerFile, m.readerType}} {
+			if side[0] != src.rel {
+				continue
+			}
+			if names, ok := wireFieldNames(src.file, side[1]); ok {
+				w.fields[side[0]+"."+side[1]] = names
+			}
+		}
+	}
 }
 
 // findings compares each declared pair both ways. Either direction is a defect:
@@ -354,7 +464,21 @@ func (w *wireScan) findings(root string) []Finding {
 		}
 		bodies[m.tsFile] = string(raw)
 	}
+	for _, m := range partialWireMirrors {
+		if !strings.HasSuffix(m.readerFile, ".ts") {
+			continue
+		}
+		if _, read := bodies[m.readerFile]; read {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(root, m.readerFile))
+		if err != nil {
+			return nil
+		}
+		bodies[m.readerFile] = string(raw)
+	}
 	out := append(wireParityFindings(mirroredWireTypes, w.fields, bodies), readParityFindings(readMirrors, w.fields)...)
+	out = append(out, partialWireFindings(partialWireMirrors, w.fields, bodies)...)
 	return append(out, wireConstantFindings(root, mirroredWireConstants)...)
 }
 
@@ -382,6 +506,57 @@ func readParityFindings(mirrors []readMirror, goFields map[string][]string) []Fi
 		}
 	}
 	return out
+}
+
+// partialWireFindings checks a declared subset in the three directions that
+// matter: the writer must still send each named field, the reader must still
+// carry it, and the reader may not read a name nothing sends. What the writer
+// sends and a subset ignores is the reason a subset exists.
+func partialWireFindings(mirrors []partialWireMirror, goFields map[string][]string, bodies map[string]string) []Finding {
+	var out []Finding
+	for _, m := range mirrors {
+		writer, sends := goFields[m.writerFile+"."+m.writerType]
+		if !sends {
+			out = append(out, Finding{m.writerFile, 1, ruleWireParity,
+				fmt.Sprintf("%s is declared a mirrored wire type and is not a struct here", m.writerType), 1})
+			continue
+		}
+		reader, line, declares := partialReaderFields(m, goFields, bodies)
+		if !declares {
+			out = append(out, Finding{m.readerFile, 1, ruleWireParity,
+				fmt.Sprintf("%s is declared a partial mirror of %s.%s and is not declared here", m.readerType, m.writerFile, m.writerType), 1})
+			continue
+		}
+		for _, name := range m.fields {
+			if !slices.Contains(writer, name) {
+				out = append(out, Finding{m.writerFile, 1, ruleWireParity,
+					fmt.Sprintf("%s no longer sends %q, a field %s decides from", m.writerType, name, m.readerType), 1})
+			}
+			if !slices.Contains(reader, name) {
+				out = append(out, Finding{m.readerFile, line, ruleWireParity,
+					fmt.Sprintf("%s no longer declares %q, which %s.%s sends and this copy decides from", m.readerType, name, m.writerFile, m.writerType), 1})
+			}
+		}
+		for _, name := range missingFrom(reader, writer) {
+			if slices.Contains(m.fields, name) {
+				// Already named as the writer dropping a declared field.
+				continue
+			}
+			out = append(out, Finding{m.readerFile, line, ruleWireParity,
+				fmt.Sprintf("%s reads %q and %s.%s never sends it", m.readerType, name, m.writerFile, m.writerType), 1})
+		}
+	}
+	return out
+}
+
+// partialReaderFields reads one side of a pair from whichever grammar declares
+// it: the terminal's copy is Go, the page's is TypeScript.
+func partialReaderFields(m partialWireMirror, goFields map[string][]string, bodies map[string]string) ([]string, int, bool) {
+	if strings.HasSuffix(m.readerFile, ".ts") {
+		return tsInterfaceFields(bodies[m.readerFile], m.readerType)
+	}
+	names, ok := goFields[m.readerFile+"."+m.readerType]
+	return names, 1, ok
 }
 
 // wireParityFindings is the comparison itself, so a fixture can carry the one

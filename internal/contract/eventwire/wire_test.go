@@ -106,12 +106,12 @@ func TestToWireContextMaintenanceJSON(t *testing.T) {
 }
 
 func TestToWireNoticeCarriesCode(t *testing.T) {
-	w := ToWire(event.Event{Kind: event.Notice, Level: event.LevelInfo, Code: event.NoticeCodeFinalReadiness, Text: "readiness copy"})
+	w := ToWire(event.Event{Kind: event.Notice, Level: event.LevelInfo, Code: event.NoticeCodeEmptyFinal, Text: "empty copy"})
 	b, err := json.Marshal(w)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if !strings.Contains(string(b), `"code":"final_readiness"`) {
+	if !strings.Contains(string(b), `"code":"empty_final"`) {
 		t.Fatalf("notice JSON = %s, want a stable code field", b)
 	}
 
@@ -265,23 +265,6 @@ func TestToWireToolOmitsHostOnlyWorkspaceMutationMetadata(t *testing.T) {
 }
 
 func TestToWireTurnOutcomeIsOptionalAndMachineReadable(t *testing.T) {
-	readiness := ToWire(event.Event{
-		Kind:      event.TurnDone,
-		Err:       errors.New("final-answer readiness failed 3 times: missing verification"),
-		Outcome:   event.TurnOutcomeFinalReadiness,
-		Readiness: &event.FinalReadiness{Attempts: 3, Missing: []string{"verification", "review"}},
-	})
-	if readiness.Outcome != event.TurnOutcomeFinalReadiness || readiness.Err == "" || readiness.Readiness == nil || readiness.Readiness.Attempts != 3 {
-		t.Fatalf("readiness wire event = %+v", readiness)
-	}
-	b, err := json.Marshal(readiness)
-	if err != nil {
-		t.Fatalf("marshal readiness: %v", err)
-	}
-	if !strings.Contains(string(b), `"outcome":"final_readiness"`) || !strings.Contains(string(b), `"missing":["verification","review"]`) {
-		t.Fatalf("readiness JSON = %s, want structured outcome", b)
-	}
-
 	ordinary, err := json.Marshal(ToWire(event.Event{Kind: event.TurnDone, Err: errors.New("provider failed")}))
 	if err != nil {
 		t.Fatalf("marshal ordinary error: %v", err)
@@ -409,12 +392,21 @@ func TestToWireUsagePayloadJSON(t *testing.T) {
 		`"cacheHitTokens":900`, `"cacheMissTokens":100`, `"reasoningTokens":33`,
 		`"estimated":true`,
 		`"source":"title"`, `"sessionCacheHitTokens":8000`, `"sessionCacheMissTokens":2000`,
-		`"currency":"¥"`, `"costUsd":`, `"cacheDiagnostics":`, `"prefixHash":"p"`,
+		`"costComplete":false`, `"coverage":"incomplete"`, `"incompleteReason":"missing_price_or_usage"`,
+		`"cacheDiagnostics":`, `"prefixHash":"p"`,
 		`"prefixChanged":true`, `"prefixChangeReasons":["log_rewrite"]`, `"toolSchemaTokens":42`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("usage JSON = %s, want it to contain %s", s, want)
 		}
+	}
+	if w.Usage.CostQuote == nil || w.Usage.CostQuote.Original.Amount != "0.000518" || w.Usage.Currency != "" || w.Usage.CostUSD != 0 {
+		t.Fatalf("estimated quote/selected aliases = %+v", w.Usage)
+	}
+	u := &provider.Usage{PromptTokens: 1000, CompletionTokens: 200, TotalTokens: 1200, CacheHitTokens: 900, CacheMissTokens: 100}
+	control := ToWire(event.Event{Kind: event.Usage, Usage: u, Pricing: &provider.Pricing{CacheHit: 0.02, Input: 1, Output: 2}})
+	if control.Usage.Currency != "¥" || control.Usage.CostUSD == 0 || !control.Usage.CostComplete {
+		t.Fatalf("reported usage lost selected aliases: %+v", control.Usage)
 	}
 }
 
@@ -578,5 +570,27 @@ func TestToWireSubagentStatusCarriesItsRate(t *testing.T) {
 	quiet, _ := json.Marshal(ToWire(event.Event{Kind: event.ToolProgress, Tool: event.Tool{ID: "c1", Name: event.SubagentProgressStatusName, Output: "tool"}}))
 	if strings.Contains(string(quiet), `"rate"`) {
 		t.Fatalf("a status with no rate wrote one: %s", quiet)
+	}
+}
+
+// A run sent to the background names its job, so a window can tie the call to it.
+func TestShellExecutionWireNamesItsBackgroundJob(t *testing.T) {
+	w := ToWire(event.Event{Kind: event.ToolResult, Tool: event.Tool{ID: "c1", Name: "bash", Execution: &event.ShellExecution{State: "background_started", JobID: "bash-3"}}})
+	if w.Tool == nil || w.Tool.Execution == nil || w.Tool.Execution.JobID != "bash-3" {
+		t.Fatalf("wire execution = %+v, want job bash-3", w.Tool)
+	}
+}
+
+// A plan card's input is the list approving starts, so it rides with the card
+// although a plan declares no scope; a plain tool's arguments still do not.
+func TestApprovalWireCarriesAPlansSteps(t *testing.T) {
+	steps := json.RawMessage(`{"todos":[{"content":"a","status":"in_progress"}]}`)
+	plan := ToWire(event.Event{Kind: event.ApprovalRequest, Approval: event.Approval{ID: "1", Tool: "exit_plan_mode", Kind: "plan", RawInput: steps}})
+	if plan.Approval == nil || string(plan.Approval.Input) != string(steps) {
+		t.Fatalf("plan card input = %+v, want %s", plan.Approval, steps)
+	}
+	call := ToWire(event.Event{Kind: event.ApprovalRequest, Approval: event.Approval{ID: "2", Tool: "bash", RawInput: json.RawMessage(`{"command":"ls"}`)}})
+	if call.Approval == nil || call.Approval.Input != nil {
+		t.Fatalf("unscoped call input = %+v, want none", call.Approval)
 	}
 }

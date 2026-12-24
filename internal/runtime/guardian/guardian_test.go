@@ -3,10 +3,10 @@ package guardian
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reasonix/internal/runtime/agent/testutil"
 	"reasonix/internal/state/sessionstore"
 	"reflect"
 	"slices"
@@ -64,7 +64,7 @@ func (p *scriptedProvider) Stream(ctx context.Context, req provider.Request) (<-
 		ch <- provider.Chunk{Type: provider.ChunkReasoning, Text: resp.reasoning}
 	}
 	if resp.text != "" {
-		ch <- provider.Chunk{Type: provider.ChunkText, Text: testutil.SummaryReply(req, resp.text)}
+		ch <- provider.Chunk{Type: provider.ChunkText, Text: resp.text}
 	}
 	if resp.usage != nil {
 		ch <- provider.Chunk{Type: provider.ChunkUsage, Usage: resp.usage}
@@ -465,7 +465,7 @@ func TestGuardianLoadResetsLegacyConsecutiveUserSessions(t *testing.T) {
 // user turn — consecutive user roles again. The post-review normalization must
 // keep the session strictly alternating across that fold.
 func TestGuardianSessionAlternatesAfterCompaction(t *testing.T) {
-	prov := &scriptedProvider{defaultUsage: &provider.Usage{TotalTokens: 1}} // default allow verdict, also serves the summarizer
+	prov := &scriptedProvider{defaultUsage: &provider.Usage{TotalTokens: 1}} // default allow verdict
 	sink := &captureSink{}
 	gs := NewSession(prov, tool.NewRegistry(), nil, PolicyPrompt(), "guardian-test", 0, nil, sink, nil)
 	parent := sessionstore.NewSession("sys")
@@ -483,9 +483,11 @@ func TestGuardianSessionAlternatesAfterCompaction(t *testing.T) {
 	if len(events) != compactEvery {
 		t.Fatalf("guardian events = %d, want %d", len(events), compactEvery)
 	}
+	// Compaction archives earlier turns to a file, so the compacting review
+	// costs the one review request and no summarizer call.
 	usage := events[len(events)-1].Guardian.Usage
-	if usage == nil || usage.TotalTokens != 2 || usage.RequestCount != 2 {
-		t.Fatalf("compacting review usage = %+v, want total=2 requests=2", usage)
+	if usage == nil || usage.TotalTokens != 1 || usage.RequestCount != 1 {
+		t.Fatalf("compacting review usage = %+v, want total=1 requests=1", usage)
 	}
 	for i := 1; i < len(msgs); i++ {
 		if msgs[i].Role == msgs[i-1].Role {
@@ -544,6 +546,48 @@ func TestTranscriptKeepsUserTurnsAndToolCallsOnly(t *testing.T) {
 	for _, e := range ExtractTranscript(msgs) {
 		if e.Kind != "user" && e.Kind != "tool" {
 			t.Fatalf("entry kind %q; the guardian sees user turns and tool calls only", e.Kind)
+		}
+	}
+}
+
+// A review that never reached the model leaves nothing behind in the guardian's
+// own transcript, and the turns it would have carried are rolled back with it.
+// The cursor has to come back too: left advanced, the next review treats those
+// entries as already sent and the guardian never reads them at all.
+func TestFailedReviewDoesNotCountItsTranscriptAsSent(t *testing.T) {
+	// One provider for both reviews: the agent binds the one it was built with,
+	// so the recovery has to come from the same script. Its first answer is the
+	// failure; with no more scripted responses it falls back to a plain allow.
+	prov := &scriptedProvider{responses: []scriptedResponse{
+		{err: errors.New("provider refused the review")},
+	}}
+	gs := NewSession(prov, tool.NewRegistry(), nil, PolicyPrompt(), "guardian-test", 0, nil, &captureSink{}, nil)
+
+	parent := sessionstore.NewSession("sys")
+	for _, text := range []string{"first ask", "second ask", "third ask"} {
+		parent.Add(provider.Message{Role: provider.RoleUser, Content: text})
+	}
+
+	if _, _, err := gs.ReviewVerdict(context.Background(), "bash", json.RawMessage(`{"command":"ls"}`), parent); err == nil {
+		t.Fatal("a provider error was reported as an authentic verdict")
+	}
+	if gs.cursor.EntryCount != 0 {
+		t.Fatalf("cursor advanced to %d over a review the model never received, want 0", gs.cursor.EntryCount)
+	}
+
+	parent.Add(provider.Message{Role: provider.RoleUser, Content: "fourth ask"})
+	if _, _, err := gs.ReviewVerdict(context.Background(), "bash", json.RawMessage(`{"command":"ls"}`), parent); err != nil {
+		t.Fatalf("review after the failure: %v", err)
+	}
+
+	reqs := prov.requestsSnapshot()
+	if len(reqs) < 2 {
+		t.Fatalf("the review after the failure reached no provider (%d requests)", len(reqs))
+	}
+	last := reqs[len(reqs)-1].Messages
+	for _, want := range []string{"first ask", "second ask", "third ask", "fourth ask"} {
+		if !slices.ContainsFunc(last, func(m provider.Message) bool { return strings.Contains(m.Content, want) }) {
+			t.Fatalf("review after the failure never re-sent %q:\n%+v", want, last)
 		}
 	}
 }

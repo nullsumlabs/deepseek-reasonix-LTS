@@ -11,27 +11,66 @@ import (
 	"os"
 	"path/filepath"
 	"reasonix/internal/state/sessionstore"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"reasonix/internal/contract/provider"
-	"reasonix/internal/runtime/agent"
 	"reasonix/internal/session/control"
 	"reasonix/internal/state/sessioninbox"
 )
 
-// sessionLeaseBindError maps a lease-acquisition failure to the protocol
-// error the client sees: a held session names its holder with the shared CLI
-// wording; anything else is an internal error.
-func sessionLeaseBindError(method string, err error) *RPCError {
-	if errors.Is(err, sessionstore.ErrSessionLeaseHeld) {
-		return &RPCError{
-			Code:    ErrInvalidRequest,
-			Message: method + ": " + control.SessionInUseMessage(err) + "; " + control.SessionLeaseCloseHint,
-		}
+// Implementation-defined JSON-RPC codes for a session lease refusal, beside the
+// inbox pair. ACP has no schema code for "another runtime owns this session", and
+// -32600 says only that the request was malformed.
+const (
+	ErrSessionLeaseHeld       = -32022
+	ErrSessionLeaseUnprovable = -32023
+)
+
+// SessionLeaseRefusalData is the data member of a lease refusal: the dotted
+// identity a client branches on, the HTTP frontend's where it has one.
+type SessionLeaseRefusalData struct {
+	Code string `json:"code"`
+}
+
+func refuseSessionLease(rpcCode int, dataCode, message string) *RPCError {
+	return &RPCError{Code: rpcCode, Message: message, Data: SessionLeaseRefusalData{Code: dataCode}}
+}
+
+// sessionLeaseRefusal names every condition the transcript lease can refuse a
+// session method with. A sentinel with no case here reached the client as an
+// internal fault, so a holder could not be told from a disk that would not
+// write; repolint reads this switch against the store's exported lease family.
+func sessionLeaseRefusal(method string, err error) *RPCError {
+	switch {
+	case errors.Is(err, sessionstore.ErrSessionLeaseHeld):
+		return refuseSessionLease(ErrSessionLeaseHeld, "busy.session_in_use",
+			method+": "+control.SessionInUseMessage(err)+"; "+control.SessionLeaseCloseHint)
+	case errors.Is(err, sessionstore.ErrSessionLeaseUnprovable):
+		// The store's third answer is not a flavour of held: no holder was
+		// observed, so the client must not be told to close a window.
+		return refuseSessionLease(ErrSessionLeaseUnprovable, "session.lease_unprovable",
+			method+": "+err.Error())
+	default:
+		return &RPCError{Code: ErrInternal, Message: method + ": session lease: " + err.Error()}
 	}
-	return &RPCError{Code: ErrInternal, Message: method + ": session lease: " + err.Error()}
+}
+
+// sessionLeaseAcquireRefusal answers a refused acquisition. A held lock arrives
+// with its sentinel, but a lock that would not open arrives raw; the store's
+// three-state probe says which of its answers that failure is.
+func sessionLeaseAcquireRefusal(method, path string, err error) *RPCError {
+	if errors.Is(err, sessionstore.ErrSessionLeaseHeld) || errors.Is(err, sessionstore.ErrSessionLeaseUnprovable) {
+		return sessionLeaseRefusal(method, err)
+	}
+	switch ownership := sessionstore.SessionLeaseOwnership(path); {
+	case errors.Is(ownership, sessionstore.ErrSessionLeaseHeld),
+		errors.Is(ownership, sessionstore.ErrSessionLeaseUnprovable):
+		return sessionLeaseRefusal(method, ownership)
+	}
+	return sessionLeaseRefusal(method, err)
 }
 
 // sessionOpenError answers a session that could not open: a model with no
@@ -73,7 +112,8 @@ func (s *service) sessionNew(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, sessionOpenError("session/new", err)
 	}
-	cfgState = withToolApprovalConfig(cfgState, control.ToolApprovalAsk)
+	startPosture := s.startingPosture()
+	cfgState = s.withToolApprovalConfig(cfgState, startPosture)
 	runtimeState, err := s.sessionRuntimeState(ctx, SessionRuntimeStateParams{
 		Cwd: cwd, Model: cfgState.Model, RuntimeProfile: cfgState.RuntimeProfile,
 	})
@@ -105,27 +145,28 @@ func (s *service) sessionNew(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, newSessionError("session/new", err)
 	}
 	ctrl.EnableInteractiveApproval()
+	ctrl.SetToolApprovalMode(startPosture)
 	sink.bindApprove(ctrl.Approve)
 	sink.bindAnswer(ctrl.AnswerQuestion)
 
 	startMode := startingModeID(ctrl)
 	now := time.Now().UTC()
 	sess := &acpSession{
-		id:               id,
-		ctrl:             ctrl,
-		sink:             sink,
-		cwd:              cwd,
-		mcpServers:       clonePluginSpecs(mcpServers),
-		additionalDirs:   additionalDirs,
-		model:            cfgState.Model,
-		effortOverride:   cloneStringPtr(cfgState.EffortOverride),
-		runtimeProfile:   cfgState.RuntimeProfile,
-		toolApprovalMode: control.ToolApprovalAsk,
-		runtimeState:     runtimeState,
-		status:           newStatusTelemetry(),
-		modeID:           startMode,
-		createdAt:        now,
-		updatedAt:        now,
+		id:             id,
+		ctrl:           ctrl,
+		sink:           sink,
+		cwd:            cwd,
+		mcpServers:     clonePluginSpecs(mcpServers),
+		additionalDirs: additionalDirs,
+		model:          cfgState.Model,
+		effortOverride: cloneStringPtr(cfgState.EffortOverride),
+		runtimeProfile: cfgState.RuntimeProfile,
+		posture:        approvalPosture{mode: startPosture},
+		runtimeState:   runtimeState,
+		status:         newStatusTelemetry(),
+		modeID:         startMode,
+		createdAt:      now,
+		updatedAt:      now,
 	}
 	s.bindSessionHealthEvents(sess)
 	// Pin a transcript file keyed by session id when the controller has a session
@@ -138,13 +179,13 @@ func (s *service) sessionNew(ctx context.Context, raw json.RawMessage) (any, err
 		lease, err := sessionstore.TryAcquireSessionLease(sess.transcript)
 		if err != nil {
 			ctrl.Close()
-			return nil, sessionLeaseBindError("session/new", err)
+			return nil, sessionLeaseAcquireRefusal("session/new", sess.transcript, err)
 		}
 		sess.lease = lease
 		ctrl.SetFreshSessionPath(sess.transcript)
 		if err := bindACPWriteAuthorityOrClose(ctrl, lease); err != nil {
 			sess.lease = nil
-			return nil, sessionLeaseBindError("session/new", err)
+			return nil, sessionLeaseRefusal("session/new", err)
 		}
 	}
 
@@ -154,7 +195,7 @@ func (s *service) sessionNew(ctx context.Context, raw json.RawMessage) (any, err
 
 	// Fold in the live controller's extension catalog so plugin/... models
 	// are discoverable from the very first session/new result.
-	cfgState = enrichStateWithExtensionModels(cfgState, ctrl.ProviderCatalog())
+	cfgState = withCompositionConfig(enrichStateWithExtensionModels(cfgState, ctrl.ProviderCatalog()), ctrl)
 	return afterResponse{
 		result: SessionNewResult{
 			SessionID:     id,
@@ -215,11 +256,17 @@ func (s *service) sessionSetMode(ctx context.Context, raw json.RawMessage) (any,
 	case sessionModeGoal:
 		ctrl.SetPlanMode(false)
 	case sessionModeLegacyDefault:
+		if ceiling := s.postureCeiling(); !withinCeiling(control.ToolApprovalAsk, ceiling) {
+			return nil, aboveCeilingError("session/set_mode", control.ToolApprovalAsk, ceiling)
+		}
 		nextMode = sessionModeNormal
 		legacyApproval = control.ToolApprovalAsk
 		ctrl.SetPlanMode(false)
 		ctrl.ClearGoal()
 	case sessionModeLegacyAuto:
+		if ceiling := s.postureCeiling(); !withinCeiling(control.ToolApprovalYolo, ceiling) {
+			return nil, aboveCeilingError("session/set_mode", control.ToolApprovalYolo, ceiling)
+		}
 		nextMode = sessionModeNormal
 		legacyApproval = control.ToolApprovalYolo
 		ctrl.SetPlanMode(false)
@@ -358,14 +405,9 @@ func (s *service) sessionPrompt(ctx context.Context, raw json.RawMessage) (any, 
 	stop := StopEndTurn
 	vendor := map[string]any{}
 	if runErr != nil {
-		var readinessErr *agent.FinalReadinessError
 		switch {
 		case runCtx.Err() != nil:
 			stop = StopCancelled
-		case errors.As(runErr, &readinessErr):
-			outcome := ReasonixTurnOutcome{Kind: "paused", Reason: clipStatusText(readinessErr.Error(), 2_048)}
-			sess.sink.send(readinessReceipt(outcome.Reason, readinessErr.Missing))
-			vendor["turnOutcome"] = outcome
 		default:
 			return nil, &RPCError{
 				Code:    ErrInternal,
@@ -469,12 +511,22 @@ func (s *service) sessionSetConfigOption(ctx context.Context, raw json.RawMessag
 	if !ok {
 		return nil, &RPCError{Code: ErrInvalidParams, Message: "session/set_config_option: unknown config option " + p.ConfigID}
 	}
+	if configOptionCategory(option) == "tool_approval" && slices.Contains(toolApprovalOrder, p.Value) {
+		if ceiling := s.postureCeiling(); !withinCeiling(p.Value, ceiling) {
+			return nil, aboveCeilingError("session/set_config_option", p.Value, ceiling)
+		}
+	}
 	if !configOptionHasValue(option, p.Value) {
 		return nil, &RPCError{Code: ErrInvalidParams, Message: "session/set_config_option: invalid value " + p.Value + " for " + option.ID}
 	}
 
 	var next SessionConfigState
 	switch configOptionCategory(option) {
+	case "agent_composition":
+		err = sess.currentCtrl().SelectAgentComposition(ctx, p.Value)
+		if err == nil {
+			next, err = s.configStateForSession(ctx, sess)
+		}
 	case "model":
 		next, err = s.switchSessionModel(ctx, sess, p.Value)
 	case "thought_level":
@@ -715,14 +767,4 @@ func sessionInfoMatchesCwd(info SessionInfo, filter string) bool {
 		return true
 	}
 	return filepath.Clean(info.Cwd) == filepath.Clean(filter)
-}
-
-// readinessReceipt is the host-written line a text-only client sees when the
-// turn stopped before delivery was verified; the typed outcome rides _meta.
-func readinessReceipt(reason string, missing []string) messageChunk {
-	text := "\n\n[paused] Not verified, the work may be incomplete: " + reason
-	if len(missing) > 0 {
-		text += " (missing: " + strings.Join(redactStatusTexts(missing, 256), ", ") + ")"
-	}
-	return messageChunk{SessionUpdate: "agent_message_chunk", Content: textBlock(text)}
 }

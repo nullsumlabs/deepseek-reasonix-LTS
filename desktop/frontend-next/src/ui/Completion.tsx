@@ -1,3 +1,4 @@
+import { StudioIcon } from "./StudioIcon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import type { AgentPort, Completion, CompletionItem } from "../port/port";
@@ -8,22 +9,22 @@ const EMPTY: Completion = { kind: "", from: 0, to: 0, items: [] };
 // What the right-hand column says a row is. A file and a command look nothing
 // alike in what they do, and the menu is the only place that difference shows.
 const KIND: Record<string, string> = {
-  builtin: "内置",
-  command: "命令",
-  skill: "技能",
-  subagent: "子代理",
+  builtin: "common.built_in",
+  command: "chat.commands",
+  skill: "settings.skills",
+  subagent: "common.subagents",
   prompt: "MCP",
-  file: "文件",
-  dir: "目录",
-  resource: "资源",
-  session: "会话",
+  file: "common.files",
+  dir: "chat.folder",
+  resource: "chat.resource",
+  session: "common.session",
 };
 
 const HINT: Record<string, string> = {
-  ref: "↑↓ 选择 · 回车引用 · Tab 补全或进入目录 · Esc 关闭",
-  session: "↑↓ 选择 · 回车添加到这条消息 · Esc 关闭",
-  slash: "↑↓ 选择 · Tab 或回车补全 · Esc 关闭",
-  "slash-arg": "↑↓ 选择 · Tab 或回车补全 · Esc 关闭",
+  ref: "chat.selects_enter_references_tab_completes",
+  session: "chat.choose_enter_adds_it_to",
+  slash: "chat.selects_tab_or_enter_completes",
+  "slash-arg": "chat.selects_tab_or_enter_completes",
 };
 
 // Asking the kernel costs one local round trip, so the gate is only about not
@@ -61,7 +62,7 @@ interface ChipHost {
 }
 
 function ask(port: AgentPort, text: string, caret: number, mid: ReturnType<typeof midSlash>, signal: AbortSignal): Promise<Completion> {
-  if (!mid) return port.complete(text, caret, signal);
+  if (!mid) return port.complete(text, caret, signal).then(withTyped);
   return port.complete(mid.token, mid.token.length, signal).then((r) => ({
     kind: "slash",
     from: mid.from,
@@ -71,10 +72,16 @@ function ask(port: AgentPort, text: string, caret: number, mid: ReturnType<typeo
   }));
 }
 
+function withTyped(r: Completion): Completion {
+  return r.typed && r.items?.length ? { ...r, items: [r.typed, ...r.items] } : r;
+}
+
 interface State {
   completion: Completion;
   active: number;
   open: boolean;
+  // The line already spells the highlighted command in full.
+  typedChosen: boolean;
   loading: boolean;
   move: (delta: number) => void;
   hover: (i: number) => void;
@@ -185,10 +192,15 @@ export function useCompletion(
     [items, active, text, completion, apply, chips, onSession],
   );
 
+  // A line that already says what the highlighted row would make it: Enter
+  // sends it rather than completing it again.
+  const typedChosen = completion.kind === "slash" && completion.typed !== undefined && items[at]?.insert === text;
+
   return {
     completion,
     active: at,
     open,
+    typedChosen,
     loading,
     kb,
     move: (delta) => {
@@ -251,7 +263,7 @@ export function CompletionMenu({ id, items, active, kind, query, kb, onPick, onH
         className="mlist"
         id={id}
         role="listbox"
-        aria-label={t("补全")}
+        aria-label={t("common.completions")}
         data-kb={kb ? "" : undefined}
       >
         {items.map((it, i) => {
@@ -265,6 +277,7 @@ export function CompletionMenu({ id, items, active, kind, query, kb, onPick, onH
               role="option"
               aria-selected={i === active}
               data-on={i === active ? "" : undefined}
+              data-kind={it.kind}
               tabIndex={-1}
               onMouseMove={() => onHover(i)}
               // mousedown, not click: the textarea must not lose focus first.
@@ -279,16 +292,16 @@ export function CompletionMenu({ id, items, active, kind, query, kb, onPick, onH
                   {before}
                   {hit && <b className="hit">{hit}</b>}
                   {after}
-                  {it.descend && <i className="ah" aria-hidden="true">›</i>}
+                  {it.descend && <i className="ah" aria-hidden="true"><StudioIcon name="chevron" /></i>}
                 </span>
                 {it.hint && <span className="ds">{it.hint}</span>}
                 {it.args?.map((a) => (
                   <span className="ds" key={a.name}>
-                    {a.name} {t(a.required ? "必填" : "可选")}
+                    {a.name} {t(a.required ? "chat.required" : "common.optional")}
                     {a.description ? ` · ${a.description}` : ""}
                   </span>
                 ))}
-                {it.moreArgs ? <span className="ds">{t("还有 {n} 项", { n: it.moreArgs })}</span> : null}
+                {it.moreArgs ? <span className="ds">{t("chat.n_more", { n: it.moreArgs })}</span> : null}
               </span>
               {it.kind && <span className="rt">{t(KIND[it.kind] ?? it.kind)}</span>}
             </button>

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"reasonix/internal/contract/agentcomposition"
 	"reasonix/internal/contract/provider"
 	"reasonix/internal/contract/tool"
 	"reasonix/internal/ext/command"
@@ -17,6 +18,7 @@ import (
 	"reasonix/internal/ext/hook"
 	"reasonix/internal/ext/modhost"
 	"reasonix/internal/ext/plugin"
+	"reasonix/internal/ext/pluginpkg"
 	"reasonix/internal/ext/skill"
 	"reasonix/internal/platform/computer"
 	"reasonix/internal/session/control"
@@ -165,13 +167,22 @@ var startExtensionPackages = sidecar.StartPackagesWithPlan
 // preflightExtensionRuntimes starts enabled runtime packages before model
 // resolution. Required failures are fatal; optional failures warn. With
 // prev+plan, only Added/Reloaded start and Unchanged are adopted.
-func preflightExtensionRuntimes(ctx context.Context, home string, ext extensionBoot, prev *sidecar.Manager, plan *extension.RuntimePlan) (*sidecar.Manager, error) {
+func preflightExtensionRuntimes(ctx context.Context, home string, ext extensionBoot, prev *sidecar.Manager, plan *extension.RuntimePlan, bindings ...*agentcomposition.Binding) (*sidecar.Manager, error) {
 	if strings.TrimSpace(home) == "" {
 		return nil, nil
 	}
 	ensureModHost()
 	packages, loadWarnings := sidecar.LoadRuntimePackagesFor(home, ext.session.WorkspaceRoot)
-	if len(packages) == 0 {
+	var binding *agentcomposition.Binding
+	if len(bindings) > 0 {
+		binding = bindings[0]
+	}
+	var selectErr error
+	packages, selectErr = compositionPackages(home, packages, binding)
+	if selectErr != nil {
+		return nil, selectErr
+	}
+	if len(packages) == 0 && !binding.Live() {
 		// No v2 runtime packages: surface the installed-state warnings exactly
 		// as the in-assembly StartPackages call did, and take the untouched
 		// pre-sidecar path (no processes, no Manager).
@@ -187,7 +198,18 @@ func preflightExtensionRuntimes(ctx context.Context, home string, ext extensionB
 	if ext.ui != nil {
 		ui = ext.ui
 	}
-	mgr, warnings, err := startExtensionPackages(ctx, home, ext.session, ui, prev, plan)
+	var mgr *sidecar.Manager
+	var warnings []string
+	var err error
+	if binding.Live() {
+		mgr, warnings, err = sidecar.StartLivePackages(ctx, home, packages, ext.session, ui, func(current []pluginpkg.InstalledPackage) ([]pluginpkg.InstalledPackage, error) {
+			return liveCompositionPackages(current, binding)
+		})
+	} else if binding != nil {
+		mgr, warnings, err = sidecar.StartResolvedPackages(ctx, packages, ext.session, ui)
+	} else {
+		mgr, warnings, err = startExtensionPackages(ctx, home, ext.session, ui, prev, plan)
+	}
 	for _, warning := range warnings {
 		ext.warn(warning)
 	}
@@ -197,7 +219,7 @@ func preflightExtensionRuntimes(ctx context.Context, home string, ext extensionB
 		// started. The call site treats *RequiredStartError as fatal.
 		return nil, err
 	}
-	if len(mgr.Clients()) == 0 {
+	if len(mgr.Clients()) == 0 && len(mgr.DeferredPackages()) == 0 && !binding.Live() {
 		// Every package was optional and failed: retire the empty Manager and
 		// take the pre-sidecar path with warnings already surfaced.
 		_ = mgr.Close()
@@ -255,7 +277,7 @@ func assembleLegacySnapshot(ctx context.Context, in legacyAssembly, generation u
 	// and replacements, then broadcasts system_prompt.build with the final
 	// prompt so observers see exactly what froze.
 	var postFreeze func(snap *extension.RuntimeSnapshot)
-	if mgr != nil && len(mgr.Clients()) > 0 {
+	if mgr != nil && (len(mgr.Clients()) > 0 || mgr.OnDemand()) {
 		managed := mgr
 		bindExtensionUI(ext.ui, managed, ext.warn)
 		sidecarContribs := managed.Contributions()

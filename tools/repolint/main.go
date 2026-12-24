@@ -55,7 +55,7 @@ var allRules = []string{
 	ruleClaudeDialect, ruleWireParity, ruleOrphan,
 	ruleFrontendParity, ruleFlatView, ruleBuildArtifact,
 	ruleCodeOwners, ruleDocOwner, ruleDocProse, ruleDocLanguage, ruleReleaseNote,
-	ruleCSSImportant, ruleCSSSize, ruleStrayFile,
+	ruleCSSImportant, ruleCSSSize, ruleStrayFile, ruleTempDir,
 }
 
 func main() {
@@ -190,6 +190,7 @@ func run(root string) ([]Finding, error) {
 		findings = append(findings, checkFlatView(src)...)
 		findings = append(findings, checkWindowState(src)...)
 		findings = append(findings, checkProcessInput(src)...)
+		findings = append(findings, checkTempDir(src)...)
 		orphans.observe(src)
 		wires.observe(src)
 		entries, vars := dialectRefs(src)
@@ -208,6 +209,7 @@ func run(root string) ([]Finding, error) {
 	findings = append(findings, wires.findings(root)...)
 	findings = append(findings, checkTransientTagParity(root)...)
 	findings = append(findings, checkInboxRefusalParity(root)...)
+	findings = append(findings, checkSessionLeaseRefusalParity(root)...)
 	parity, err := checkFrontendParity(root)
 	if err != nil {
 		return nil, err

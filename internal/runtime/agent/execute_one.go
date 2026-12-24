@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reasonix/internal/runtime/usecap"
 	"reasonix/internal/runtime/writeclaim"
+	"reasonix/internal/state/workspacelease"
 	"strings"
 
 	"reasonix/internal/contract/event"
@@ -15,7 +16,6 @@ import (
 	"reasonix/internal/contract/tool"
 	"reasonix/internal/safety/evidence"
 	"reasonix/internal/safety/permission"
-	"reasonix/internal/tools/shellrun"
 )
 
 // CodeMCPToolDisabled identifies a call refused by an explicit disabled_tools
@@ -59,14 +59,15 @@ type toolCallPlan struct {
 	cctx                 context.Context
 	releaseParentWrite   func()
 	releaseMutationWrite func()
-	releaseLeaseHold     func()
+	leasePreparation     *workspacelease.PreparedCall
 
 	// pathsBefore is the state of the turn's known paths taken before an
 	// unclassifiable call ran, so its receipt can say what it actually touched.
 	pathsBefore pathSnapshot
 	// scanBefore is the whole workspace before the same call, which is what
 	// lets an unclassifiable one be settled as having changed nothing.
-	scanBefore workspaceScan
+	scanBefore            workspaceScan
+	claimObservationEpoch uint64
 
 	// mutationPath is set when a Previewer described a concrete workspace path
 	// for AfterMutation fingerprint capture (success or failure).
@@ -79,8 +80,9 @@ type toolCallPlan struct {
 	mutationObserved  bool
 	mutationAfterDone bool
 	// ranClean: the tool's own Execute returned no error, before tool.after ruled.
-	ranClean bool
-	executed bool
+	ranClean           bool
+	executed           bool
+	hookMayHaveMutated bool
 	// spawned collects the external origins of calls this tool made on its own
 	// account, nested or through a sub-agent; it labels a result the tool
 	// declares nothing external for.
@@ -100,15 +102,15 @@ func (p *toolCallPlan) provenanceOf(t tool.Tool, args json.RawMessage) tool.Prov
 	return own
 }
 
-// executeOne runs a single tool call. It is pure with respect to the event sink
-// — the caller emits ToolDispatch/ToolResult — so it is safe to invoke from
-// parallel goroutines. Stages: parse → policy → prepare → finish.
+// executeOne publishes resource invalidation on every exit, independently of
+// its caller's ToolDispatch/ToolResult ordering.
 func (a *Agent) executeOne(ctx context.Context, turn *turnRuntime, call provider.ToolCall) (out toolOutcome) {
 	ctx = a.withAgentContext(ctx)
 	plan := &toolCallPlan{call: call}
+	defer func() { recordWorkspaceMutation(a.svc.sink, out.workspaceMutation) }()
 	ctx = tool.WithInvoker(ctx, &nestedInvoker{a: a, turn: turn, parent: plan})
 	todosBefore := a.todoStateBefore(call)
-	defer func() { out.todoEcho = a.todoWriteEchoes(call, todosBefore, out.errMsg) }()
+	defer func() { out.todoEcho = a.todoWriteEchoes(plan.call, todosBefore, out.errMsg) }()
 	defer func() {
 		if plan.mutationObserved && !plan.mutationAfterDone {
 			out.checkpointErr = a.observeAfterMutation(plan)
@@ -116,8 +118,13 @@ func (a *Agent) executeOne(ctx context.Context, turn *turnRuntime, call provider
 		if plan.releaseMutationWrite != nil {
 			plan.releaseMutationWrite()
 		}
-		if plan.releaseLeaseHold != nil {
-			plan.releaseLeaseHold()
+		if err := plan.leasePreparation.Close(context.WithoutCancel(ctx)); err != nil {
+			out.output += "\nwarning: " + err.Error()
+			if out.errMsg == "" {
+				out.errMsg = err.Error()
+			} else {
+				out.errMsg += "; " + err.Error()
+			}
 		}
 		if plan.releaseParentWrite != nil {
 			plan.releaseParentWrite()
@@ -149,7 +156,7 @@ func (a *Agent) executeOne(ctx context.Context, turn *turnRuntime, call provider
 	// Read after tool.before: an extension may have substituted the call, and the
 	// batch scan judged the one the model wrote.
 	defer func() {
-		out.endsRound = out.endsRound || tool.IsDecisionBarrierCall(plan.tool, json.RawMessage(plan.call.Arguments)) || tool.IsDecisionBarrier(plan.execTool)
+		out.endsRound = out.endsRound || tool.IsDecisionBarrierCall(plan.tool, json.RawMessage(plan.call.ExecutionArguments())) || tool.IsDecisionBarrier(plan.execTool)
 	}()
 	if blocked, early := a.refuseNetworkToolPaths(plan); early {
 		return blocked
@@ -166,6 +173,7 @@ func (a *Agent) executeOne(ctx context.Context, turn *turnRuntime, call provider
 // parseToolCall resolves the canonical tool, rejects ambiguity/unknown tools,
 // and applies repeat-success and stale-anchor guards.
 func (a *Agent) parseToolCall(ctx context.Context, plan *toolCallPlan) (toolOutcome, bool) {
+	plan.call = a.prepareCallArguments(plan.call)
 	t, canonicalName, ambiguous := a.svc.tools.ResolveCall(plan.call.Name)
 	if len(ambiguous) > 0 {
 		msg := fmt.Sprintf("ambiguous MCP tool reference %q; use one of: %s", plan.call.Name, strings.Join(ambiguous, ", "))
@@ -180,7 +188,7 @@ func (a *Agent) parseToolCall(ctx context.Context, plan *toolCallPlan) (toolOutc
 				output: fmt.Sprintf("MCP server %q is connected; its real tools are now available", server),
 			}, true
 		}
-		if refusal, ok := a.svc.tools.MCPRefusal(plan.call.Name); ok {
+		if refusal, ok := a.svc.tools.CallRefusal(plan.call.Name); ok {
 			msg := refusal.String()
 			return toolOutcome{output: msg, blocked: true, errMsg: firstLine(msg), refusalCode: refusal.Code}, true
 		}
@@ -203,11 +211,11 @@ func (a *Agent) parseToolCall(ctx context.Context, plan *toolCallPlan) (toolOutc
 	plan.tool = t
 	plan.canonicalName = canonicalName
 	plan.permName = canonicalName
-	plan.permArgs = json.RawMessage(plan.call.Arguments)
+	plan.permArgs = json.RawMessage(plan.call.ExecutionArguments())
 	plan.execTool = t
-	plan.execArgs = json.RawMessage(plan.call.Arguments)
+	plan.execArgs = json.RawMessage(plan.call.ExecutionArguments())
 	plan.evidenceName = canonicalName
-	plan.evidenceArgs = json.RawMessage(plan.call.Arguments)
+	plan.evidenceArgs = json.RawMessage(plan.call.ExecutionArguments())
 	plan.readOnly = t.ReadOnly()
 	if canonicalName == "bash" && permission.BashCommandIsReadOnly(plan.execArgs) {
 		// Bash is schema-level writer-capable, but the host can resolve a
@@ -334,7 +342,7 @@ func (a *Agent) applyPlanModeAndProxy(ctx context.Context, plan *toolCallPlan) (
 				safety = planmode.PlanSafetyUnsafe
 			}
 		}
-		if decision := a.planModeDecision(t, plan.canonicalName, plan.readOnly, safety, json.RawMessage(call.Arguments)); decision.Blocked {
+		if decision := a.planModeDecision(t, plan.canonicalName, plan.readOnly, safety, json.RawMessage(call.ExecutionArguments())); decision.Blocked {
 			return toolOutcome{
 				output:  decision.Message,
 				blocked: true,
@@ -346,7 +354,7 @@ func (a *Agent) applyPlanModeAndProxy(ctx context.Context, plan *toolCallPlan) (
 	// Resolve proxy tools (use_capability) to the real MCP target before
 	// permission, hooks, and evidence. Provider transcript keeps call.Name.
 	if resolver, ok := t.(tool.CallResolver); ok {
-		rc, rerr := resolver.ResolveCall(ctx, json.RawMessage(call.Arguments))
+		rc, rerr := resolver.ResolveCall(ctx, json.RawMessage(call.ExecutionArguments()))
 		if rerr != nil {
 			return toolOutcome{
 				output: fmt.Sprintf("error: %v", rerr),
@@ -367,7 +375,7 @@ func (a *Agent) applyPlanModeAndProxy(ctx context.Context, plan *toolCallPlan) (
 		if rc.Target != nil {
 			plan.execTool = rc.Target
 		}
-		if outcome, blocked := a.typedUnavailableOutcome(rc, call.Name, json.RawMessage(call.Arguments)); blocked {
+		if outcome, blocked := a.typedUnavailableOutcome(rc, call.Name, json.RawMessage(call.ExecutionArguments())); blocked {
 			return outcome, true
 		}
 		if outcome, blocked := contextualToolGateOutcome(ctx, plan.execTool, plan.permName); blocked {
@@ -393,13 +401,13 @@ func (a *Agent) applyPlanModeAndProxy(ctx context.Context, plan *toolCallPlan) (
 			// A connected mcp-server call completes during resolution by listing
 			// its live tools, so account for that successful call here too.
 			if rc.ProxyAction == "call" && !rc.Unavailable {
-				a.noteCapabilityInvocation(plan.canonicalName, json.RawMessage(call.Arguments), nil, nil)
+				a.noteCapabilityInvocation(plan.canonicalName, json.RawMessage(call.ExecutionArguments()), nil, nil)
 			}
 			result := rc.Result
 			if a.task.ledger != nil {
 				// inspect/decline are not mutations; unavailable call targets are not success.
 				success := !rc.Unavailable
-				rec := evidence.ReceiptFromToolCall(call.Name, json.RawMessage(call.Arguments), success, evidence.ToolFacts{ReadOnly: true})
+				rec := evidence.ReceiptFromToolCall(call.Name, json.RawMessage(call.ExecutionArguments()), success, evidence.ToolFacts{ReadOnly: true})
 				a.task.ledger.Record(rec)
 			}
 			if rc.Unavailable {
@@ -410,11 +418,9 @@ func (a *Agent) applyPlanModeAndProxy(ctx context.Context, plan *toolCallPlan) (
 					refusalCode: rc.RefusalCode,
 				}, true
 			}
-			body, bound, truncMsg := a.boundToolOutput(result, plan.call.Name, plan.call.ID, plan.call.Arguments, false)
+			body, bound, truncMsg := a.boundToolOutput(result, plan.call.Name, plan.call.ID, plan.call.ExecutionArguments(), false)
 			out := toolOutcome{output: body, bound: bound, truncMsg: truncMsg}
-			if truncMsg != "" {
-				out.rawOutput = result
-			}
+			out.keepFull(result)
 			return out, true
 		}
 	} else if outcome, blocked := a.readOnlyExecutionBlock(t, nil); blocked {
@@ -527,7 +533,7 @@ func (a *Agent) applyRecoveryAndPermission(ctx context.Context, plan *toolCallPl
 			return outcome, true
 		}
 	} else if a.svc.gate != nil {
-		v, err := permission.VerdictOf(ctx, a.svc.gate, plan.permName, gateArgs, plan.readOnly)
+		v, err := permission.VerdictOf(a.originCtx(ctx, plan), a.svc.gate, plan.permName, gateArgs, plan.readOnly)
 		if err != nil {
 			return toolOutcome{
 				output:    fmt.Sprintf("blocked: %s (%v)", v.Reason, err),
@@ -565,20 +571,14 @@ func (a *Agent) prepareToolExecution(ctx context.Context, plan *toolCallPlan) (t
 	// Resolve the concrete execution target before hooks. A proxy may carry a
 	// different target/name/argument set than the provider-visible call.
 	plan.runTool, plan.runArgs = plan.executionTarget()
+	if outcome, missing := rootMissingOutcome(plan.runTool, plan.runArgs); missing {
+		return outcome, true
+	}
 	// Hooks can write beyond a tool's paths, so permission precedes lease
 	// acquisition and hooks follow it under a conservative workspace claim.
-	if plan.mutates && a.svc.workspaceLease != nil {
-		end, err := a.svc.workspaceLease.HoldPaths(ctx, a.workspaceWritePaths(plan))
-		if err != nil {
-			return toolOutcome{
-				output:         fmt.Sprintf("blocked: %v", err),
-				blocked:        true,
-				errMsg:         "blocked: workspace write lease unavailable",
-				refusalCode:    workspaceLeaseRefusalCode(err),
-				workspaceLease: workspaceLeaseConflictScope(err),
-			}, true
-		}
-		plan.releaseLeaseHold = end
+	ctx, blocked, refused := a.holdWorkspaceLease(ctx, plan)
+	if refused {
+		return blocked, true
 	}
 	// Hold the parent claim before PreToolUse: hooks are user shell code and may
 	// mutate the same workspace. The reservation remains live through hooks,
@@ -586,7 +586,7 @@ func (a *Agent) prepareToolExecution(ctx context.Context, plan *toolCallPlan) (t
 	// check-before-write TOCTOU windows. Dynamic Economy/MCP tools are covered
 	// here after registry lookup without schema-changing wrappers.
 	// executeOne defers plan.releaseParentWrite so every return path releases.
-	if releaseParentWrite, perr := a.reserveParentWrite(plan.runTool, plan.runArgs, plan.readOnly, a.declareWritePaths(ctx, plan)); perr != nil {
+	if releaseParentWrite, perr := a.reserveToolWrite(ctx, plan.runTool, plan.runArgs, plan.readOnly, a.declareWritePaths(ctx, plan)); perr != nil {
 		out := toolOutcome{
 			output:  "blocked: " + perr.Error(),
 			blocked: true,
@@ -602,8 +602,8 @@ func (a *Agent) prepareToolExecution(ctx context.Context, plan *toolCallPlan) (t
 	// Acquire the checkpoint barrier before preimage capture and any hook. It is
 	// held through post hooks and AfterMutation so rewind cannot interleave with
 	// writer-side user code.
-	if !plan.readOnly && a.svc.mutationObserver != nil {
-		release, err := a.svc.mutationObserver.BeginWrite()
+	if (!plan.readOnly || toolHooksMayMutateWorkspace(a.svc.hooks)) && a.svc.mutationObserver != nil {
+		release, err := a.svc.mutationObserver.BeginWriteContext(ctx)
 		if err != nil {
 			return toolOutcome{output: "blocked: " + err.Error(), blocked: true, errMsg: "blocked: checkpoint write preparation failed"}, true
 		}
@@ -612,21 +612,13 @@ func (a *Agent) prepareToolExecution(ctx context.Context, plan *toolCallPlan) (t
 	if blocked, early := a.preToolUse(ctx, plan); early {
 		return blocked, true
 	}
+	plan.claimObservationEpoch = plan.leasePreparation.ObservationEpoch()
 	if !plan.readOnly {
 		a.observeBeforeMutation(ctx, plan)
 		plan.mutationObserved = plan.mutationPath != "" || len(plan.declaredPaths) > 0
 	}
 	plan.cctx = a.toolCallContext(ctx, plan)
 	if plan.mutates {
-		// Before the write, not after: a criterion's old bytes exist nowhere else
-		// once this runs, and no later evidence can reconstruct what it said.
-		if err := a.captureCriteriaBefore(ctx, plan); err != nil {
-			return toolOutcome{
-				output:  "blocked: the host could not keep what this call may overwrite — " + err.Error(),
-				blocked: true,
-				errMsg:  "blocked: baseline criteria could not be held",
-			}, true
-		}
 		plan.pathsBefore = snapshotPaths(a.task.ledger, a.writeWorkspaceRoot, append(evidence.ToolCallPaths(plan.evidenceArgs), plan.declaredPaths...))
 		plan.scanBefore = a.scanBeforeUnprovenCall(ctx, plan)
 	}
@@ -652,10 +644,14 @@ func toolHooksMayMutateWorkspace(hooks ToolHooks) bool {
 // finishToolExecution performs the concrete Execute, records evidence, runs
 // post hooks and recovery observation, and truncates the model-facing result.
 func (a *Agent) finishToolExecution(ctx context.Context, plan *toolCallPlan) toolOutcome {
+	plan.leasePreparation.Retain()
 	plan.executed = true
 	a.announceDelegation(plan)
 	cctx := plan.cctx
 	runTool := plan.runTool
+	if _, ok := runTool.(tool.FilePresenter); ok {
+		plan.resolvedMeta = &tool.ResolvedCall{TargetName: runTool.Name(), CapabilityID: "tool:present_files", ReadOnly: true, Target: runTool, Args: plan.runArgs}
+	}
 	runArgs := plan.runArgs
 	call := plan.call
 	t := plan.tool
@@ -683,8 +679,8 @@ func (a *Agent) finishToolExecution(ctx context.Context, plan *toolCallPlan) too
 	if a.role.plannerMCPExecution && isMCPExecutionTarget(runTool, permName) && tool.IsMCPServerAuthorized(runTool) && !tool.HasMCPDestructiveHint(runTool) {
 		cctx = tool.WithNonDestructiveMCPExecutionIntent(cctx)
 	}
-	if a.svc.hooks != nil && call.Name == "task" && !isBackgroundTaskCall(call.Arguments) {
-		a.svc.hooks.SubagentStart(ctx, call.ID, json.RawMessage(call.Arguments))
+	if a.svc.hooks != nil && call.Name == "task" && !isBackgroundTaskCall(call.ExecutionArguments()) {
+		a.svc.hooks.SubagentStart(ctx, call.ID, json.RawMessage(call.ExecutionArguments()))
 		// Stop answers every exit after Start, including a cancelled turn, whose
 		// ctx would otherwise kill the hook before it runs.
 		defer func() { a.svc.hooks.SubagentStop(context.WithoutCancel(ctx), call.ID, result, err) }()
@@ -703,11 +699,9 @@ func (a *Agent) finishToolExecution(ctx context.Context, plan *toolCallPlan) too
 	err = usecap.WithContractHint(err, runTool, runArgs)
 	origin := plan.provenanceOf(runTool, runArgs)
 	tool.NoteProvenance(ctx, origin)
-	owedBefore := a.obligations()
 	a.recordToolReceipts(ctx, plan, result, execution, err)
-	result = a.withObligationNotice(result, owedBefore, execution, readOnly)
 	// Track skill/capability outcomes for Delivery gates.
-	a.noteCapabilityInvocation(plan.canonicalName, json.RawMessage(call.Arguments), runTool, err)
+	a.noteCapabilityInvocation(plan.canonicalName, json.RawMessage(call.ExecutionArguments()), runTool, err)
 	a.notifyToolHooks(ctx, permName, permArgs, result, err)
 	// Always re-read after post hooks — partial writes and hook side effects can
 	// change the previewed path even when the concrete tool returned an error.
@@ -726,43 +720,24 @@ func (a *Agent) finishToolExecution(ctx context.Context, plan *toolCallPlan) too
 			detail = strings.TrimRight(detail, "\n") + "\n" + malformedArgumentsDetail(call.Arguments) + "\n" + string(t.Schema())
 		}
 		rawErr := fmt.Sprintf("error: %v\n%s", err, detail)
-		body, bound, truncMsg := a.boundToolOutput(rawErr, call.Name, call.ID, call.Arguments, true)
+		body, bound, truncMsg := a.boundToolOutput(rawErr, call.Name, call.ID, call.ExecutionArguments(), true)
 		// A failed call's screenshot is often the only record of why it failed.
 		out := toolOutcome{
 			output: body, images: media.images, videos: media.videos, errMsg: firstLine(err.Error()), bound: bound, truncMsg: truncMsg,
 			execution: execution, provenance: origin, refusalCode: refusalCodeOf(err), checkpointErr: checkpointErr,
 		}
-		if truncMsg != "" {
-			out.rawOutput = rawErr
-		}
+		out.keepFull(rawErr)
 		return out
 	}
-	a.observeTouchedPaths(runTool, runArgs)
+	a.observeTouchedPaths(runTool, runArgs, nil)
 	result = silentSuccessDetail(evidenceName, evidenceArgs, result)
-	body, bound, truncMsg := a.boundToolOutput(result, call.Name, call.ID, call.Arguments, false)
+	body, bound, truncMsg := a.boundToolOutput(result, call.Name, call.ID, call.ExecutionArguments(), false)
 	out := toolOutcome{
 		output: body, images: media.images, videos: media.videos, bound: bound, truncMsg: truncMsg,
 		execution: execution, provenance: origin, checkpointErr: checkpointErr,
 	}
-	if truncMsg != "" {
-		out.rawOutput = result
-	}
+	out.keepFull(result)
 	return out
-}
-
-// annotateShellSubject records the part of the command that names what it runs,
-// when an assignment prefix stands in front of it.
-func annotateShellSubject(execution *tool.ShellExecution, args json.RawMessage) {
-	if execution == nil || execution.Subject != "" {
-		return
-	}
-	cmd := bashCommandFromArgs(args)
-	if cmd == "" {
-		return
-	}
-	if subject, cut := shellrun.OperativeCommand(cmd); cut {
-		execution.Subject = subject
-	}
 }
 
 // executeStoppable runs the call under a context CancelToolCall can end alone.

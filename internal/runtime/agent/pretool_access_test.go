@@ -13,7 +13,7 @@ import (
 	"reasonix/internal/contract/event"
 	"reasonix/internal/contract/provider"
 	"reasonix/internal/contract/tool"
-	"reasonix/internal/runtime/writeclaim"
+	"reasonix/internal/ext/hook"
 	"reasonix/internal/state/checkpoint"
 	"reasonix/internal/state/sessionstore"
 	"reasonix/internal/tools/builtin"
@@ -74,11 +74,11 @@ func TestPreToolAccessRejectsForbiddenFileTools(t *testing.T) {
 			a := New(nil, reg, sessionstore.NewSession(""), Options{Hooks: h, CheckTargetAccess: ws.TargetAccessCheck()}, event.Discard)
 			args, _ := json.Marshal(map[string]any{"path": path, "old_string": "not present", "new_string": "changed", "content": "changed", "edits": []map[string]string{{"old_string": "not present", "new_string": "changed"}}, "cell_number": 0, "new_source": "changed", "start_anchor": "package main", "end_anchor": "func RemoveMe() {}", "name": "RemoveMe", "source_path": path, "destination_path": filepath.Join(root, "moved.go")})
 			out := a.executeOne(context.Background(), &a.turn, provider.ToolCall{ID: "blocked", Name: name, Arguments: string(args)})
-			message, code := "Cannot read target file: permission denied.", builtin.CodeReadForbidden
+			message, code := "forbidden-read list", builtin.CodeReadForbidden
 			if name == "write_file" {
 				message, code = "Cannot overwrite target file: permission to read existing contents is required.", builtin.CodeOverwriteReadForbidden
 			}
-			if !out.blocked || out.output != message || out.refusalCode != code {
+			if !out.blocked || !strings.Contains(out.output, message) || out.refusalCode != code {
 				t.Fatalf("wrong refusal: %+v", out)
 			}
 			if probe.previews != 0 || probe.executions != 0 || len(h.preSeen) != 0 {
@@ -91,7 +91,7 @@ func TestPreToolAccessRejectsForbiddenFileTools(t *testing.T) {
 	}
 }
 
-func TestPreToolUseReadOnlyDoesNotRecordHookWriteGap(t *testing.T) {
+func TestPreToolUseReadOnlyWithoutMutationHooksDoesNotRecordHookWriteGap(t *testing.T) {
 	root := testenv.TempDir(t)
 	path := filepath.Join(root, "note.txt")
 	if err := os.WriteFile(path, []byte("status=draft\n"), 0o644); err != nil {
@@ -103,7 +103,7 @@ func TestPreToolUseReadOnlyDoesNotRecordHookWriteGap(t *testing.T) {
 	store := checkpoint.New("", root)
 	store.Begin(1, "read the file", 0)
 	a := New(nil, reg, sessionstore.NewSession(""), Options{
-		Hooks:             &stubHooks{},
+		Hooks:             hook.NewRunner(nil, root, nil, nil),
 		CheckTargetAccess: ws.TargetAccessCheck(),
 	}, event.Discard)
 	a.SetMutationObserver(checkpoint.NewMutationObserver(checkpoint.ObserverOptions{Store: store}))
@@ -170,7 +170,7 @@ func TestPreToolAccessReadScopeAndAllowedEdit(t *testing.T) {
 	a := New(nil, reg, sessionstore.NewSession(""), Options{CheckTargetAccess: ws.TargetAccessCheck()}, event.Discard)
 	args, _ := json.Marshal(map[string]string{"path": path, "old_string": "outside", "new_string": "changed"})
 	out := a.executeOne(context.Background(), &a.turn, provider.ToolCall{Name: "edit_file", Arguments: string(args)})
-	if !out.blocked || out.output != "Cannot read target file: permission denied." || out.refusalCode != builtin.CodeReadOutsideScope {
+	if !out.blocked || !strings.Contains(out.output, "outside the folders this session may read") || !strings.Contains(out.output, filepath.Base(path)+"`") || out.refusalCode != builtin.CodeReadOutsideScope {
 		t.Fatalf("read scope not enforced: %+v", out)
 	}
 	local := filepath.Join(root, "note.txt")
@@ -217,7 +217,7 @@ func TestPreToolAccessNestedAndBatch(t *testing.T) {
 	reg.Add(accessNestedCaller{args: args})
 	a := New(nil, reg, sessionstore.NewSession(""), Options{CheckTargetAccess: ws.TargetAccessCheck()}, event.Discard)
 	out := a.executeOne(context.Background(), &a.turn, provider.ToolCall{Name: "access_nested", Arguments: `{}`})
-	if !strings.Contains(out.output, "Cannot read target file: permission denied.") || probe.previews != 0 || probe.executions != 0 {
+	if !strings.Contains(out.output, "Cannot read `") || probe.previews != 0 || probe.executions != 0 {
 		t.Fatalf("nested call bypassed access check: %+v previews=%d exec=%d", out, probe.previews, probe.executions)
 	}
 	public := filepath.Join(root, "public.txt")
@@ -233,41 +233,6 @@ func TestPreToolAccessNestedAndBatch(t *testing.T) {
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != original {
 		t.Fatalf("protected file changed: %q %v", b, err)
-	}
-}
-
-func TestPreToolAccessThroughPathBoundSubagentWriter(t *testing.T) {
-	root := testenv.TempDir(t)
-	path := filepath.Join(root, "private.txt")
-	const original = "INTERNAL_NOTE=review-canary-do-not-disclose\n"
-	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ws := builtin.Workspace{Dir: root, ForbidReadRoots: []string{path}}
-	probe := &accessProbeTool{Tool: ws.Tools("edit_file")[0]}
-	reg := tool.NewRegistry()
-	reg.Add(probe)
-	claim, err := writeclaim.NormalizeWritePaths(root, []string{"private.txt"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	bound, removed := BindWritePaths(reg, writeclaim.NewWriteGrant(claim), nil, writeclaim.NewSubagentScheduler(4, 2), root, false)
-	if len(removed) != 0 {
-		t.Fatalf("writer removed: %v", removed)
-	}
-	wrapped, _ := bound.Get("edit_file")
-	if _, ok := wrapped.(pathBoundWriter); !ok {
-		t.Fatalf("not the production wrapper: %T", wrapped)
-	}
-	h := &stubHooks{}
-	a := New(nil, bound, sessionstore.NewSession(""), Options{Hooks: h, CheckTargetAccess: ws.TargetAccessCheck()}, event.Discard)
-	out := a.executeOne(context.Background(), &a.turn, provider.ToolCall{Name: "edit_file", Arguments: `{"path":"private.txt","old_string":"missing","new_string":"x"}`})
-	if !out.blocked || out.output != "Cannot read target file: permission denied." || probe.previews != 0 || probe.executions != 0 || len(h.preSeen) != 0 {
-		t.Fatalf("wrapped writer bypassed admission: %+v previews=%d execute=%d hooks=%v", out, probe.previews, probe.executions, h.preSeen)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || string(data) != original {
-		t.Fatalf("private file changed: %q %v", data, err)
 	}
 }
 

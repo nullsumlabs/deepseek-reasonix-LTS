@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 // The judgement is structural, never a look at the words: a class is monospaced
 // if a rule in app.css gives it var(--mono), and an element renders prose if its
 // own children call t(). Nothing here reads what a string says.
-const CSS = import.meta.glob("./app.css", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const CSS = import.meta.glob(["./app.css", "./find.css"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 const SOURCES = import.meta.glob(["../**/*.tsx", "!../**/*.test.*"], {
   query: "?raw",
   import: "default",
@@ -20,10 +20,6 @@ const SOURCES = import.meta.glob(["../**/*.tsx", "!../**/*.test.*"], {
 // welcome screen is the one deliberate exception — its STUDIO line and tagline
 // are set in the terminal's own face because that is the product's vernacular.
 const MARKS: Record<string, string> = {
-  x: "× — the close mark, sized to hold its cell beside ✓",
-  "ptab-x": "× — same mark on a pane tab",
-  ah: "› — the affordance arrow",
-  prompt: "› — the composer's own prompt character",
   esc: "Esc — a keycap, which is lettering on a key rather than prose",
   "oobe-brand": "the lockup's STUDIO line, deliberately set in the terminal's face",
   "oobe-sub": "the lockup's tagline, set with it",
@@ -35,9 +31,9 @@ const MARKS: Record<string, string> = {
 // change per call site rather than per rule — recorded so the count cannot grow
 // while the work is outstanding. Never widen this to land a change.
 const MIXED = new Set([
-  "c", "cnt", "cost", "cur", "d", "delta", "dt", "fail", "isolab", "k",
-  "lb", "meta", "mk", "n", "nm", "ntimes", "path", "pill", "pt", "r", "rmtcand", "rt",
-  "sc", "st", "sym", "sz", "tag", "u", "uspan", "v",
+  "c", "cnt", "cost", "cur", "d", "delta", "dt", "fail", "k",
+  "lb", "meta", "n", "nm", "ntimes", "path", "pill", "pt", "r", "rmtcand", "rt",
+  "sc", "st", "sz", "tag", "u", "uspan", "v",
 ]);
 
 const TRANSLATORS = ["t", "tx", "plural"];
@@ -131,7 +127,7 @@ function landings(mono: Set<string>): Landing[] {
 }
 
 describe("monospace is for machine facts", () => {
-  const mono = monoClasses(Object.values(CSS)[0]);
+  const mono = monoClasses(Object.values(CSS).join("\n"));
   const all = landings(mono);
   const byClass = new Map<string, Landing[]>();
   for (const l of all) byClass.set(l.cls, [...(byClass.get(l.cls) ?? []), l]);

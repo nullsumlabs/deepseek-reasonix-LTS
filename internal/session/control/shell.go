@@ -49,17 +49,19 @@ type ShellSettings struct {
 func (c *Controller) ShellSettings() ShellSettings {
 	prefer, path := "auto", ""
 	var args []string
+	var confine func(string) bool
 	if cfg, err := config.Load(); err == nil {
 		if p := strings.TrimSpace(cfg.Tools.Shell.Prefer); p != "" {
 			prefer = strings.ToLower(p)
 		}
 		path = strings.TrimSpace(cfg.Tools.Shell.Path)
 		args = cfg.Tools.Shell.Args
+		confine = sandbox.BashConfine(cfg.BashMode(), cfg.Roots().SandboxDir())
 	}
-	auto := sandbox.ResolveShell("", "", nil)
+	auto := sandbox.ShellDiscovery{Confine: confine}.Resolve()
 	effective := auto
 	if prefer != "auto" || path != "" {
-		effective = sandbox.ShellDiscovery{Prefer: prefer, Path: path, Args: args}.Resolve()
+		effective = sandbox.ShellDiscovery{Prefer: prefer, Path: path, Args: args, Confine: confine}.Resolve()
 	}
 	out := ShellSettings{
 		Prefer:    prefer,
@@ -224,6 +226,10 @@ func (c *Controller) RunShell(command string) {
 
 // RunShellWith is RunShell with how the command is followed up spelled out.
 func (c *Controller) RunShellWith(command string, opts ShellRun) {
+	if binding := c.CompositionBinding(); binding != nil && !compositionAllowsTool(binding, "bash") {
+		c.notice("shell is unavailable in this Agent composition")
+		return
+	}
 	command = strings.TrimSpace(command)
 	if command == "" {
 		c.notice(i18n.M.ShellExecEmpty)
@@ -263,6 +269,7 @@ func (c *Controller) RunShellWith(command string, opts ShellRun) {
 		res := shellrun.RunForeground(ctx, shellrun.Request{
 			Argv:           argv,
 			Dir:            c.workspaceRoot,
+			Env:            shellrun.CommandEnv(ctx),
 			Timeout:        shellTimeout,
 			WaitDelay:      shellWaitDelay,
 			CommandPreview: diagnosticPreview,

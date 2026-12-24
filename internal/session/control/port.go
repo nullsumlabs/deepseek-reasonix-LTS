@@ -2,10 +2,14 @@ package control
 
 import (
 	"context"
+	"reasonix/internal/base/workspacefile"
 	"reasonix/internal/state/sessionstore"
 
+	"reasonix/internal/contract/agentcomposition"
 	"reasonix/internal/contract/config"
 	"reasonix/internal/contract/event"
+	"reasonix/internal/contract/pricing"
+	"reasonix/internal/contract/process"
 	"reasonix/internal/contract/provider"
 	"reasonix/internal/ext/command"
 	"reasonix/internal/ext/hook"
@@ -13,10 +17,14 @@ import (
 	"reasonix/internal/ext/skill"
 	"reasonix/internal/model/billing"
 	"reasonix/internal/platform/browser"
+	"reasonix/internal/platform/gitcmd"
+	"reasonix/internal/platform/gitpush"
+	"reasonix/internal/platform/gitrepos"
 	"reasonix/internal/platform/gitstatus"
 	"reasonix/internal/runtime/agent"
 	"reasonix/internal/runtime/delegation"
 	"reasonix/internal/safety/evidence"
+	"reasonix/internal/state/agentpreset"
 	"reasonix/internal/state/checkpoint"
 	"reasonix/internal/state/memory"
 	"reasonix/internal/tools/jobs"
@@ -60,7 +68,6 @@ type TurnControl interface {
 	// *Controller for tests. All of them now take display before input — they
 	// are pairs of strings, and the odd one out was a swap no compiler catches.
 	SubmitDisplay(display, input string)
-	SubmitDeliveryRecovery(display, input string)
 	SubmitInvocationDisplay(display, input string, invocations []InvocationRequest)
 	SubmitHTTPFormat(input, format string) Admission
 	Send(input string)
@@ -169,6 +176,7 @@ type SessionHistory interface {
 	CommitFileRevert(planID string, resolution checkpoint.ConflictResolution) (checkpoint.RewindResult, error)
 	Branch(name string) (string, error)
 	BranchAt(turn int, name string) (string, error)
+	ForkSessionTail(sourcePath string) (path string, dropped int, err error)
 	Branches() ([]sessionstore.BranchInfo, error)
 	BranchTreeText() string
 	SwitchBranch(ref string) (sessionstore.BranchInfo, error)
@@ -189,6 +197,10 @@ type MemoryControl interface {
 	SaveDoc(path, body string) (string, error)
 	SaveMemory(m memory.Memory) (string, error)
 	ForgetMemory(name string) error
+	ConfirmMemory(name string) error
+	MemorySuggestions() []MemorySuggestion
+	AcceptMemorySuggestion(id string, edited *memory.Memory) (string, error)
+	DismissMemorySuggestion(id string) error
 	QueueMemory(note string, delivered ...memory.Memory)
 	MemoryRevisions(ref string) ([]memory.Memory, error)
 	RestoreMemory(ref string, revision int) (memory.Memory, error)
@@ -278,6 +290,9 @@ type RuntimeSettings interface {
 	NetworkSettings() NetworkSettings
 	SaveNetworkSettings(in NetworkSettings, password string, clearPassword bool) error
 	DiagnoseNetwork(ctx context.Context) []NetworkProbe
+	ProviderHealth(ctx context.Context, name string) (ProviderHealthReading, error)
+	ProviderHealthSettings() (ProviderHealthSettings, error)
+	SaveProviderHealthSettings(enabled bool) error
 	ShellSettings() ShellSettings
 	SaveShellSettings(prefer, path string, args ...string) error
 	PermissionRules() PermissionRules
@@ -286,24 +301,27 @@ type RuntimeSettings interface {
 	RevokeRememberedProjectRule(rule string) error
 	WorkspaceRoots() (WorkspaceRoots, error)
 	ReadableExtraRoots() ([]string, error)
+	WorkspacePreviewInfo(context.Context, workspacefile.Ref) (workspacefile.Info, error)
+	WorkspacePreviewContent(context.Context, workspacefile.Ref) ([]byte, workspacefile.Info, error)
 	AddWorkspaceRoot(dir string) (string, error)
 	RemoveWorkspaceRoot(dir string) error
 	SandboxSettings() SandboxSettings
 	SaveSandboxSettings(in SandboxSettings) error
 	BrowserToolsSettings() BrowserToolsSettings
 	SaveBrowserToolsSettings(enabled bool) error
+	PresentFilesSettings() PresentFilesSettings
+	SavePresentFilesSettings(enabled bool) error
 	SubagentClaimsSettings() SubagentClaimsSettings
 	SaveSubagentClaimsSettings(optimistic bool) error
-	SubagentSteerSettings() SubagentSteerSettings
-	SaveSubagentSteerSettings(maxBytes, perMinute int) error
 	WriteLeaseSettings() WriteLeaseSettings
-	SaveWriteLeaseSettings(optimistic bool) error
+	SaveWriteLeaseSettings(optimistic *bool, maxWaitMinutes *int) error
 	PlanApprovalSettings() PlanApprovalSettings
 	SavePlanApprovalSettings(auto bool) error
 	DefaultModeSettings() DefaultModeSettings
 	SaveDefaultModeSettings(plan bool) error
+	ToolSettings() ToolSettings
+	SaveToolDisabled(name string, disabled bool) error
 	CompactionSettings() CompactionSettings
-	SaveCompactionSettings(softLimitTokens int) error
 	DisplayCurrencySettings() DisplayCurrencySettings
 	SaveDisplayCurrency(mode string) error
 	ChangedFilesSettings() ChangedFilesSettings
@@ -314,6 +332,9 @@ type RuntimeSettings interface {
 	SaveObservabilitySettings(patch ObservabilityPatch) (ObservabilitySettings, error)
 	FoldWorkSettings() FoldWorkSettings
 	SaveFoldWorkSettings(fold bool) error
+	MemoryProactiveSettings() MemoryProactiveSettings
+	SaveMemoryProactive(mode string) error
+	ChangedSettings() ChangedSettings
 	TurnNarrationSettings() TurnNarrationSettings
 	SaveTurnNarrationSettings(level string) error
 	PersonaSettings() PersonaSettings
@@ -330,8 +351,6 @@ type RuntimeSettings interface {
 	AutoArchiveSettings() AutoArchiveSettings
 	SaveAutoArchiveSettings(in AutoArchiveSettings) error
 	ArchiveInactiveSessions() int
-	ReceiptSettings() ReceiptSettings
-	SaveReceiptSettings(show bool) error
 	ConfigProblem() *ConfigProblem
 	RepairConfigFile() (string, error)
 }
@@ -380,7 +399,9 @@ type Status interface {
 	ContextMaintenanceSnapshot() agent.ContextMaintenanceSnapshot
 	LastUsage() *provider.Usage
 	Balance(ctx context.Context) billing.Reading
+	Tariff() (pricing.Tariff, bool)
 	Jobs() []jobs.View
+	EndedJobs() []jobs.View
 	Todos() []evidence.TodoItem
 	BrowserTabs() []browser.TabInfo
 	// One browser, one list of tabs: what the window opens the agent can drive,
@@ -428,9 +449,11 @@ type PeerMail interface {
 type SubagentView interface {
 	SubagentRuns() ([]delegation.RunInfo, error)
 	SubagentTranscript(ref string, after, limit int) (delegation.RunTranscript, error)
-	// SteerSubagent sends the person's guidance to a running sub-agent; see the
-	// delegation errors for what is refused and why.
-	SteerSubagent(ref, text string) error
+}
+
+// ProcessView reads what the session has running now, across owners.
+type ProcessView interface {
+	Processes() ([]process.Process, error)
 }
 
 // Mods is Claude Code mods: which are installed and what became of each, and the
@@ -511,12 +534,18 @@ type LocalShell interface {
 
 // Commits proposes a commit message for the staged changes and records a local
 // commit once the person has confirmed the text. It stages or unstages only what
-// the person names, and never pushes or rewrites history. It also moves the workspace between local git branches —
+// the person names, and pushes only the confirmed branch to the upstream it already
+// has, from a trusted workspace; it never forces or rewrites history. It also moves the workspace between local git branches —
 // a workspace write like a commit, refused typed while a turn runs.
 type Commits interface {
-	ProposeCommit(ctx context.Context) (CommitProposal, error)
+	ProposeCommit(ctx context.Context, repo string) (CommitProposal, error)
+	GitRepos(ctx context.Context) (gitrepos.Result, error)
+	RepoFor(ctx context.Context, dir string) (gitcmd.Repo, error)
 	CommitStaged(ctx context.Context, req CommitRequest) (CommitResult, error)
 	StageChanges(ctx context.Context, req StageRequest) error
+	DiscardChange(ctx context.Context, req DiscardRequest) error
+	GitPushPreview(ctx context.Context, repo string) (gitpush.Plan, error)
+	GitPush(ctx context.Context, req PushRequest) (gitpush.Result, error)
 	SwitchWorkspaceBranch(ctx context.Context, name string) (gitstatus.Info, bool, error)
 }
 
@@ -525,7 +554,7 @@ type Commits interface {
 // session. Only the full port names it; an editor has no panel to ask from.
 type SideSessions interface {
 	OpenSide() (string, error)
-	AskSide(ctx context.Context, id, question string, quotes []string) (string, error)
+	AskSide(ctx context.Context, id, question string, quotes []string, progress event.Sink) (string, error)
 	CloseSide(id string)
 }
 
@@ -538,6 +567,9 @@ type SurfaceHistory interface {
 }
 
 type SessionAPI interface {
+	AgentCompositions
+	ProcessView
+	AgentPresetManagement
 	SurfaceActions
 	SurfaceHistory
 	Lifecycle
@@ -561,6 +593,7 @@ type SessionAPI interface {
 	SubagentView
 	PeerMail
 	Mods
+	Schedules
 	MCPSignIn
 	LocalShell
 	DiffRendering
@@ -575,6 +608,7 @@ type SessionAPI interface {
 // point — an editor authors no skill, edits no hook, saves no sandbox rule, and files no
 // feedback: the report form belongs to the surfaces that own a screen for it.
 type EditorAPI interface {
+	AgentCompositions
 	Lifecycle
 	TurnControl
 	Approvals
@@ -584,6 +618,18 @@ type EditorAPI interface {
 	Extensions
 	Goals
 	SessionPersistence
+}
+
+type AgentCompositions interface {
+	AgentPresets() (agentpreset.Catalog, error)
+	SelectAgentComposition(context.Context, string) error
+	CompositionBinding() *agentcomposition.Binding
+}
+
+type AgentPresetManagement interface {
+	SaveAgentPreset(agentcomposition.Definition, string) (agentcomposition.Version, error)
+	DeleteAgentPreset(string, string) error
+	SetDefaultAgentPreset(string, bool) error
 }
 
 // Compile-time proof that the concrete controller satisfies each sub-port and
@@ -601,6 +647,7 @@ var (
 	_ SubagentView       = (*Controller)(nil)
 	_ PeerMail           = (*Controller)(nil)
 	_ Mods               = (*Controller)(nil)
+	_ Schedules          = (*Controller)(nil)
 	_ MCPSignIn          = (*Controller)(nil)
 	_ SessionHistory     = (*Controller)(nil)
 	_ MemoryControl      = (*Controller)(nil)

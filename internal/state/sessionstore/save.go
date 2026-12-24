@@ -99,6 +99,7 @@ type sessionPersistState struct {
 	// and heal a stale ledger.
 	saveVerified bool
 	ok           bool
+	disk         persistedDisk
 }
 
 type sessionSaveMode int
@@ -202,10 +203,20 @@ func (s *Session) withSessionSaveLocks(path string, fn func() error) error {
 }
 
 func sessionArtifactExists(path string) bool {
+	return sessionArtifactExistsExcept(path)
+}
+
+// sessionArtifactExistsExcept is sessionArtifactExists without the named
+// sidecars: an index is rebuilt from the transcript, so with no transcript
+// beside it, it says nothing about whether the conversation exists.
+func sessionArtifactExistsExcept(path string, ignore ...string) bool {
 	if _, err := os.Lstat(path); err == nil {
 		return true
 	}
 	for _, artifact := range store.SessionSidecarFiles(path) {
+		if slices.Contains(ignore, artifact) {
+			continue
+		}
 		// A legacy v0 event transcript can share the native
 		// `<id>.events.jsonl` name with the destination being imported. It is
 		// intentionally left in place, and must not make SaveIfAbsent believe
@@ -262,7 +273,7 @@ func (s *Session) saveLocked(path string, mode sessionSaveMode) error {
 	// stalest capture written last would then read the newer transcript it
 	// lost the race to as a bogus stale-prefix conflict.
 	msgs, version, rewriteVersion := s.SnapshotWithVersion()
-	digest, contentBytes, err := digestAndSizeSessionMessages(msgs)
+	digest, contentBytes, prefixDigest, err := digestSizeAndPrefix(context.Background(), msgs, s.diskPrefixLen(path))
 	if err != nil {
 		return err
 	}
@@ -282,7 +293,7 @@ func (s *Session) saveLocked(path string, mode sessionSaveMode) error {
 	}
 	repairLog := false
 	ownedRewrite := mode == sessionSaveRewrite || mode == sessionSaveRewriteCompact
-	decision, err := s.checkSnapshotWrite(path, msgs, digest, version, ownedRewrite)
+	decision, err := s.snapshotDecision(path, msgs, digest, prefixDigest, version, ownedRewrite)
 	if err != nil {
 		return err
 	}
@@ -411,7 +422,7 @@ func (s *Session) saveLocked(path string, mode sessionSaveMode) error {
 		if err := compactSessionEventLog(path, msgs, digest, baseRevision, reason); err != nil {
 			return err
 		}
-	case repairLog, sessionEventLogOversized(logSize, contentBytes, msgs):
+	case repairLog, compositionRemoved(probe.schemaVersion, msgs), sessionEventLogOversized(logSize, contentBytes, msgs):
 		if err := compactSessionEventLog(path, msgs, digest, baseRevision, reason); err != nil {
 			return err
 		}
@@ -1105,25 +1116,12 @@ func messageForSessionIdentity(m provider.Message) provider.Message {
 // digestAndSizeSessionMessages also reports the encoded transcript size, which
 // the save path uses to bound the event log relative to the live content.
 func digestAndSizeSessionMessages(msgs []provider.Message) ([sha256.Size]byte, int64, error) {
-	h := sha256.New()
-	size := int64(0)
-	for _, m := range msgs {
-		m = messageForSessionIdentity(m)
-		b, err := json.Marshal(m)
-		if err != nil {
-			return [sha256.Size]byte{}, 0, err
-		}
-		if _, err := h.Write(b); err != nil {
-			return [sha256.Size]byte{}, 0, err
-		}
-		if _, err := h.Write([]byte{'\n'}); err != nil {
-			return [sha256.Size]byte{}, 0, err
-		}
-		size += int64(len(b)) + 1
-	}
-	var out [sha256.Size]byte
-	copy(out[:], h.Sum(nil))
-	return out, size, nil
+	return digestAndSizeSessionMessagesContext(context.Background(), msgs)
+}
+
+func digestAndSizeSessionMessagesContext(ctx context.Context, msgs []provider.Message) ([sha256.Size]byte, int64, error) {
+	digest, size, _, err := digestSizeAndPrefix(ctx, msgs, -1)
+	return digest, size, err
 }
 
 func messagesHavePrefix(full, prefix []provider.Message) bool {
@@ -1392,7 +1390,13 @@ func LoadSession(path string) (*Session, error) {
 }
 
 func loadSessionUnlocked(path string) (*Session, error) {
-	msgs, _, damaged, err := loadSessionMessages(path)
+	return loadSessionUnlockedContext(context.Background(), path)
+}
+
+func loadSessionUnlockedContext(ctx context.Context, path string) (*Session, error) {
+	limits := defaultSessionReplayLimits
+	limits.ctx = ctx
+	msgs, _, damaged, err := loadSessionMessagesWithLimits(path, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -1418,7 +1422,10 @@ func loadSessionUnlocked(path string) (*Session, error) {
 		s.rawMessages = msgs
 	}
 	s.Messages = normalized
-	if digest, err := DigestSessionMessages(s.Messages); err == nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if digest, _, err := digestAndSizeSessionMessagesContext(ctx, s.Messages); err == nil {
 		if meta, ok, metaErr := loadBranchMetaRetry(path); metaErr != nil {
 			// The sidecar exists but is unreadable even after retries (torn or
 			// corrupt). The session must still open, but revision 0 must not
@@ -1432,8 +1439,15 @@ func loadSessionUnlocked(path string) (*Session, error) {
 			if ok {
 				revision = meta.Revision
 			}
-			s.markPersistedFromLoad(path, digest, s.version, revision, s.rewriteVersion)
+			if loadAgreesWithLedger(s, ok, meta, digest) {
+				s.markPersisted(path, digest, s.version, revision, s.rewriteVersion)
+			} else {
+				s.markPersistedFromLoad(path, digest, s.version, revision, s.rewriteVersion)
+			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -1488,6 +1502,9 @@ func ClearCleanupPending(sessionPath string) error {
 	if path == "" {
 		return nil
 	}
+	if err := preserveV4Removal(sessionPath); err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -1507,7 +1524,7 @@ func IsCleanupPending(sessionPath string) bool {
 // IsVisibleSession reports whether a persisted session should appear on normal
 // user/agent-facing list, restore, and retrieval surfaces.
 func IsVisibleSession(sessionPath string) bool {
-	return strings.TrimSpace(sessionPath) != "" && !IsCleanupPending(sessionPath)
+	return strings.TrimSpace(sessionPath) != "" && !IsCleanupPending(sessionPath) && !isV4SessionRemoved(sessionPath)
 }
 
 // ListCleanupPending returns delayed-cleanup markers left in dir. A missing
@@ -1913,12 +1930,18 @@ func reparentSessionBranches(dir string, renamed map[string]string) error {
 	return errors.Join(errs...)
 }
 
-// ListSessions returns every non-empty *.jsonl session under dir,
-// most-recently-active first, each with a preview line so the picker can show
-// something the user recognises. It never decodes a transcript: legacy counts
-// remain explicitly unknown until the session catalog's single repair worker
-// validates them. A missing directory is not an error.
+// ListSessions returns complete listing metadata, replaying uncached foreign
+// sessions. Interactive callers use ListNativeSessions and LegacyListings.
 func ListSessions(dir string) ([]SessionInfo, error) {
+	out, err := ListNativeSessions(dir)
+	if err != nil {
+		return nil, err
+	}
+	return withV4Sessions(dir, out), nil
+}
+
+// ListNativeSessions reads metadata without consulting foreign transcript stores.
+func ListNativeSessions(dir string) ([]SessionInfo, error) {
 	ordered, err := ListSessionOrder(dir)
 	if err != nil {
 		return nil, err
@@ -1943,7 +1966,7 @@ func ListSessions(dir string) ([]SessionInfo, error) {
 		}
 		out = append(out, sessionInfoFromOrder(session, preview, turns, true))
 	}
-	return withV4Sessions(dir, out), nil
+	return out, nil
 }
 
 // ContinueSessionPath returns where a conversation carried into a rebuilt

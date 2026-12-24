@@ -183,16 +183,6 @@ export function Hits({ rows, note }: { rows: Row3[]; note?: string }) {
   );
 }
 
-// The terminal fills in line by line: the first few land on the beat, the rest
-// tighten up so a long block still finishes inside SETTLED.
-const HEAD = 5;
-const BEAT = 34;
-const TIGHT = 8;
-const SETTLED = 700;
-// Past this, splitting into one node per line costs more than the entrance is
-// worth, so the block arrives whole.
-const SPLIT_MAX = 300;
-
 // A progress meter redraws by returning to column zero, and a browser draws a
 // carriage return as a space, so each line is resolved the way a terminal
 // would leave it: every frame overwrites the start of the one before.
@@ -208,25 +198,8 @@ function overstrike(text: string): string {
 }
 
 export function Term({ text: raw, one }: { text: string; one?: boolean }) {
-  const { text, lines } = useMemo(() => {
-    const out = overstrike(raw);
-    return { text: out, lines: out.split("\n") };
-  }, [raw]);
-  if (lines.length > SPLIT_MAX) return <pre className="term">{text}</pre>;
-  return (
-    <pre className="term" data-one={one ? "" : undefined}>
-      {lines.map((l, i) => (
-        <span
-          className="term-l"
-          key={i}
-          style={{ animationDelay: `${Math.min(i < HEAD ? i * BEAT : HEAD * BEAT + (i - HEAD) * TIGHT, SETTLED)}ms` }}
-        >
-          {l}
-          {i < lines.length - 1 ? "\n" : ""}
-        </span>
-      ))}
-    </pre>
-  );
+  const text = useMemo(() => overstrike(raw), [raw]);
+  return <pre className="term" data-one={one ? "" : undefined}>{text}</pre>;
 }
 
 // A provider-run search returns the listing the kernel formats for the model:
@@ -325,7 +298,7 @@ function Clip({ id, deps, children }: { id?: string; deps?: unknown; children: R
       // Collapsing now takes time, and mid-transition this measures an intermediate
       // height — at that instant the test flips to "not overflowing" and pulls the
       // expand button. While one is running, wait for it to settle.
-      if (!el.getAnimations().length) measure();
+      if (!el.getAnimations?.().length) measure();
     });
     el.addEventListener("transitionend", measure);
     return () => {
@@ -347,7 +320,7 @@ function Clip({ id, deps, children }: { id?: string; deps?: unknown; children: R
       </div>
       {(over || open) && (
         <button className="out-more" onClick={toggle}>
-          {open ? t("收起") : t("展开全部")}
+          {open ? t("common.collapse") : t("chat.show_all")}
         </button>
       )}
     </div>
@@ -362,7 +335,7 @@ export function BoundNote({ bound }: { bound?: Bound }) {
   if (bound.kind === "spilled") {
     return (
       <div className="bound" title={bound.path}>
-        {t("完整输出已保存（{lines} 行 · {size}），模型按需读取", {
+        {t("chat.full_output_saved_to_disk", {
           lines: bound.lines ?? 0,
           size: bytes(bound.bytes ?? 0),
         })}
@@ -370,11 +343,11 @@ export function BoundNote({ bound }: { bound?: Bound }) {
     );
   }
   if (bound.kind === "windowed") {
-    return <div className="bound">{t("已显示开头部分，模型可继续往下读")}</div>;
+    return <div className="bound">{t("chat.showing_the_start_the_model")}</div>;
   }
   return (
     <div className="bound bad">
-      {t("模型只收到 {kept}，共 {size} — 其余未进入上下文", {
+      {t("chat.the_model_received_only_kept", {
         kept: bytes(bound.keptBytes ?? 0),
         size: bytes(bound.bytes ?? 0),
       })}

@@ -1,60 +1,25 @@
+import "../src/styles/legacy.css";
+import "../src/design/design.css";
 import { createRoot } from "react-dom/client";
 import { boot as bootLang } from "../src/i18n";
 import { track as trackWidth } from "../src/ui/viewport";
 import { pushToast } from "../src/state/toasts";
-import "../src/styles/tokens.css";
-import "../src/styles/app.css";
-import "../src/styles/dock.css";
-import "../src/styles/studio.css";
-import "../src/styles/changedpill.css";
-import "../src/styles/askskip.css";
-import "../src/styles/pastekeep.css";
-import "../src/styles/ctxitems.css";
-import "../src/styles/sidepanel.css";
-import "../src/styles/contentmatches.css";
-import "../src/styles/scrolljump.css";
-import "../src/styles/chart.css";
-import "../src/styles/community.css";
-import "../src/styles/providerpresets.css";
-import "../src/styles/sessionnotes.css";
-import "../src/styles/sessionquick.css";
-import "../src/styles/sidebardrop.css";
-import "../src/styles/sponsor.css";
-import "../src/styles/versions.css";
-import "../src/styles/phonecomposer.css";
-import "../src/styles/stophint.css";
-import "../src/styles/dialogcenter.css";
-import "../src/styles/treerows.css";
-import "../src/styles/workbench-changes.css";
-import "../src/styles/gitgraph.css";
-import "../src/styles/tips.css";
-import "../src/styles/waitnote.css";
-import "../src/styles/bring.css";
-import "../src/styles/peerthreads.css";
-import "../src/styles/line.css";
-import "../src/styles/notice.css";
-import "../src/styles/peers.css";
-import "../src/styles/jsontext.css";
-import "../src/styles/skillpin.css";
-import "../src/styles/narrow.css";
-import "../src/styles/workfold.css";
-import "../src/styles/workbench-launcher.css";
-import "../src/styles/feedback.css";
-import "../src/styles/toasts.css";
-import "../src/styles/modelmenu.css";
-import "../src/styles/composer-menu.css";
-import "../src/styles/runsignals.css";
-import "../src/styles/overview.css";
-import "../src/styles/themes.css";
+import { apply as applyPack } from "../src/ui/theme";
+import { mount as mountEditor } from "./syntax-mount";
 import { App } from "../src/ui/App";
 import { MockHub } from "../src/port/mock_hub";
 import { MockPort } from "../src/port/mock";
 import { fromHistory } from "../src/state/session";
-import type { AgentPort, Appearance, HistoryMessage, McpEntry } from "../src/port/port";
-import type { UpdateProgress } from "../src/port/version";
+import { HttpError } from "../src/port/port";
+import type { AgentPort, Appearance, ChipCall, HistoryMessage, McpEntry } from "../src/port/port";
+import type { HistoryPage } from "../src/port/session";
+import type { UpdateProgress, VersionHub } from "../src/port/version";
 import type { ThemePack } from "../src/port/look";
-import type { RuntimeView, TreeWorkspace } from "../src/port/hub";
+import type { RuntimeView, TreeWindow, TreeWorkspace } from "../src/port/hub";
 import type { WireEvent } from "../src/port/wire";
+import type { PreviewInfo } from "../src/port/workspace";
+import type { SubagentRun } from "../src/port/subagent";
+import { deliveryContents, deliveryHistory } from "./delivery-data";
 
 // Saves are coalesced (src/ui/trailing.ts), and a fixture answers too fast for
 // that to show: coalesced and not look identical at zero latency. Counting the
@@ -95,9 +60,58 @@ function benchPack(): ThemePack | null {
 }
 
 class BenchPort extends MockPort {
+  private driverRunning: boolean | undefined;
+  async providerHealthSettings() {
+    return query.has("modelhealth") ? { enabled: true } : super.providerHealthSettings();
+  }
+  async providerHealth(name: string) {
+    return query.has("modelhealth")
+      ? { connection: "reachable" as const, wallet: "unsupported" as const, checkedAt: Date.now() }
+      : super.providerHealth(name);
+  }
+  opensFiles() { return query.has("deliveries") || super.opensFiles(); }
+  revealsFiles() { return query.has("deliveries") || super.revealsFiles(); }
+  async account() {
+    const state = await super.account();
+    const label = query.get("accountLabel");
+    return label && state.signedIn && state.user ? { ...state, user: { ...state.user, label } } : state;
+  }
   // ?mcpactions=1 adds a server whose tools are withheld and one that is followed.
   constructor() {
     super();
+    // ?changes=N starts the workspace with N changed files spread over folders.
+    const CHANGES = Number(query.get("changes") ?? 0);
+    if (CHANGES > 0) {
+      this.changeList = Array.from({ length: CHANGES }, (_, i) => ({ path: `pkg${i % 60}/dir${i % 9}/file${i}.go`, status: "??", unstaged: true }));
+    }
+    // ?peerset=1 starts with session messages on and two projects already allowed through.
+    if (query.has("peerset")) {
+      this.peerSettings = {
+        enabled: true, dispatch: true, max_dispatch_depth: 1, max_dispatched_sessions: 8, open_nested: false, applies: "next_turn", pending: query.has("pending"), available: true,
+        path: "/Users/you/.reasonix/config.toml",
+        release_projects: [{ path: "/Users/you/work/site", name: "site" }, { path: "/Users/you/work/api-gateway", name: "api-gateway" }],
+      };
+    }
+    // ?git=multi is a folder of projects: three repositories, each with changes of its own.
+    if (query.get("git") === "multi") {
+      this.repoRows = [
+        { dir: "api", name: "api", branch: "main", detached: false },
+        { dir: "web", name: "web", branch: "feature/login", detached: false },
+        { dir: "tools/release", name: "release", branch: "main", detached: false },
+      ];
+      this.repoChanges = {
+        api: [
+          { path: "internal/server/routes.go", status: "M", unstaged: true, insertions: 12, deletions: 3 },
+          { path: "internal/server/routes_test.go", status: "M", staged: true, insertions: 20, deletions: 0 },
+          { path: "README.md", status: "??", unstaged: true },
+        ],
+        web: [
+          { path: "src/login/Form.tsx", status: "M", unstaged: true, insertions: 31, deletions: 9 },
+          { path: "src/login/api.ts", status: "M", staged: true, unstaged: true, insertions: 4, deletions: 1 },
+        ],
+        "tools/release": [],
+      };
+    }
     if (!query.has("mcpactions")) return;
     (this as unknown as { servers: McpEntry[] }).servers.push(
       { name: "notes", state: "ready", enabled: true, transport: "stdio", tools: 2, description: "Notes the agent can search and add to.",
@@ -106,16 +120,31 @@ class BenchPort extends MockPort {
     );
   }
 
+  // ?netshell=1 is a connection over HTTP: a `!` line is refused as the kernel refuses it.
+  async submit(text: string, chips?: ChipCall) {
+    (window.__sent ??= []).push(text);
+    if (query.has("netshell") && text.trimStart().startsWith("!")) throw new HttpError(403, "shell commands are unavailable over HTTP", { code: "shell.unavailable_over_http" });
+    return super.submit(text, chips);
+  }
+
   // ?checkfail=<name> makes a plain test of that source answer 401.
   protected async answerCheck(name: string) {
     if (query.get("checkfail") !== name) return super.answerCheck(name);
     return { ok: false, code: "provider.probe.unauthorized", httpStatus: 401, detail: "Invalid Authentication" };
   }
 
+  // ?twoports=1: two local servers on one host, told apart by port, sharing a key slot.
   // ?badprice=1: DeepSeek's flash price is a card the vendor's table does not have,
   // under a pinned display currency.
   async providers() {
     const all = await super.providers();
+    if (query.has("twoports")) {
+      const local = (name: string, port: number) => ({
+        ...all[0], name, baseUrl: `http://127.0.0.1:${port}/v1`, keyEnv: "LOCAL_API_KEY", inUse: false, preset: false,
+        models: [`${name}-chat`], default: `${name}-chat`,
+      });
+      return [...all, local("local", 8756), local("local-2", 8788)];
+    }
     if (!query.has("badprice")) return all;
     return all.map((p) => p.name === "deepseek"
       ? { ...p, officialPricing: true, modelPrices: { "deepseek-flash": { input: 0.3, output: 1.2, cacheHit: 0, currency: "USD", official: false } } }
@@ -140,6 +169,7 @@ class BenchPort extends MockPort {
   }
 
   async workspaceFile(path: string, root?: string) {
+    if (query.has("deliveries") && path in deliveryContents) return { path, content: deliveryContents[path], revision: "delivery-fixture" };
     if (root) {
       const content = "# Release plan\n\nThe plan lives in the library folder you granted this project.\n\n- freeze on Friday\n- tag after the checks are green\n- announce the next morning\n";
       return { path, content, revision: "r1", root, readOnly: true };
@@ -153,8 +183,17 @@ class BenchPort extends MockPort {
     return query.has("update") ? "notify" : super.updateMode();
   }
 
-  async versions() {
+  async versions(): Promise<VersionHub> {
     if (query.has("update")) return { current: "2.42.0", pinned: "", stalePin: false, latest: "2.43.0", newer: true, versions: [] };
+    if (query.has("versionlayout")) {
+      return {
+        current: "2.56.0", pinned: "", stalePin: false, latest: "2.57.0", newer: true,
+        versions: ["2.57.0", "2.56.1", "2.56.0", "2.55.0", "2.54.0", "2.53.1"].map((version, i) => ({
+          version, tag: `studio-v${version}`, publishedAt: new Date(Date.now() - i * 86400000).toISOString(),
+          hasNotes: i !== 4, current: i === 2, older: i > 2,
+        })),
+      };
+    }
     if (!query.has("versions")) return super.versions();
     const names = ["2.38.0", "2.37.0", "2.36.0", "2.35.0", "2.34.0", "2.33.0", "2.32.0", "2.31.0", "2.30.0", "2.29.0"];
     return {
@@ -226,15 +265,6 @@ class BenchPort extends MockPort {
     return { ok: false, code: `search.searxng_${answer}`, status: answer === "status" ? 429 : answer === "json_disabled" ? 403 : undefined };
   }
 
-  async peersSettings() {
-    if (!query.has("peerset")) return super.peersSettings();
-    return {
-      enabled: true, dispatch: true, max_dispatch_depth: 1, max_dispatched_sessions: 8, applies: "next_turn" as const, pending: query.has("pending"), available: true,
-      path: "/Users/you/.reasonix/config.toml",
-      release_projects: [{ path: "/Users/you/work/site", name: "site" }, { path: "/Users/you/work/api-gateway", name: "api-gateway" }],
-    };
-  }
-
   async foldWorkSettings() {
     return { ...(await super.foldWorkSettings()), fold: query.has("fold") };
   }
@@ -251,9 +281,21 @@ class BenchPort extends MockPort {
   }
 
   private settingCardSent = false;
+  private meterSent = false;
 
   subscribe(on: (e: WireEvent) => void) {
     this.subs.add(on);
+    if (query.has("meter") && !this.meterSent) {
+      this.meterSent = true;
+      const usage = (amount: number) => ({ cacheHitTokens: 90, cacheMissTokens: 10, completionTokens: 40, totalTokens: 140, cost: amount, currency: "CNY", currencyCode: "CNY", source: "executor" });
+      setTimeout(() => {
+        for (const [msgIndex, amount] of [[1, 1.2], [2, 0.35]] as const) {
+          this.feed({ kind: "turn_started", msgIndex } as unknown as WireEvent);
+          this.feed({ kind: "usage", usage: usage(amount) } as unknown as WireEvent);
+          this.feed({ kind: "turn_done" } as unknown as WireEvent);
+        }
+      }, 500);
+    }
     const card = query.get("settingcard");
     if (card && !this.settingCardSent) {
       this.settingCardSent = true;
@@ -263,6 +305,8 @@ class BenchPort extends MockPort {
   }
 
   feed(ev: WireEvent) {
+    if (ev.kind === "turn_started") this.driverRunning = true;
+    if (ev.kind === "turn_done") this.driverRunning = false;
     // The driver's frames are the fixture's own frames: a fed approval has to
     // move /status the way a scripted one does, or a guard reads a card sitting
     // over a status that still says the turn is running.
@@ -274,7 +318,21 @@ class BenchPort extends MockPort {
   // that read from a file already on disk, so the size of the answer — not the
   // stream — is what a switch costs.
   async history(): Promise<HistoryMessage[]> {
-    return storedHistory();
+    return query.has("deliveries") ? deliveryHistory() : storedHistory();
+  }
+
+  // ?paged=N serves that transcript the way a paging kernel does: N messages a
+  // page, counted back from the newest. Without the parameter the answer is 404
+  // and the read falls back to full history, so scripts written before paging
+  // keep measuring what they measured.
+  async historyPage(cursor?: string): Promise<HistoryPage> {
+    const size = Number(query.get("paged") ?? 0);
+    if (!(size > 0)) throw new HttpError(404, "paged history is off");
+    const all = query.has("deliveries") ? deliveryHistory() : storedHistory();
+    const end = cursor ? Number(cursor) : all.length;
+    const start = Math.max(0, end - size);
+    return { messages: all.slice(start, end), toolContext: [], snapshot: "harness", start, end, total: all.length,
+      hasMoreBefore: start > 0, nextCursor: start > 0 ? String(start) : undefined };
   }
 
   // ?queue= fills the pending queue to the count under measurement. Seeded
@@ -288,7 +346,8 @@ class BenchPort extends MockPort {
       // Lines the person queued: the panel leaves out the host's own queued
       // continuations, so a seed of those would draw nothing.
       intent: (QUEUE_IMAGES && i === 0 ? "steer" : "followup") as "steer" | "followup",
-      state: "queued" as const,
+      state: QUEUE_STATES && i < 2 ? (i === 0 ? "blocked" as const : "uncertain" as const) : "queued" as const,
+      ...(QUEUE_STATES && i < 2 ? { blockReason: "This queued instruction needs review before delivery. ".repeat(5) } : {}),
       ...(QUEUE_IMAGES && i === 0 ? { images: true } : {}),
       // 三种长度，各有各的对照：第一条没被截断（不该弹），第二条长到撞天花板
       // （浮层要自己滚），其余是寻常的被截断行。内核把 preview 截到 120 runes，
@@ -324,7 +383,8 @@ class BenchPort extends MockPort {
     const goalRuntime = usage
       ? { turnsUsed: 4, tokensUsed: 128_400, requestsUsed: 9, workDurationMs: 12 * 60_000, noProgressTurns: usage === "blocked" ? 2 : 0, ...(usage === "blocked" ? { stopCause: "goal_stuck", lastReason: "测试一直没有通过，改动没有让失败的数量减少" } : {}) }
       : undefined;
-    const st = { ...(await super.status()), ...(query.has("running") ? { running: true } : {}), ...(query.has("goal") ? { goal: query.get("goal") ?? "" } : {}), ...(usage ? { goalStatus: usage, goalRuntime } : {}) };
+    const st = { ...(await super.status()), ...(query.has("running") ? { running: true } : {}), ...(query.has("goal") ? { goal: query.get("goal") ?? "" } : {}), ...(usage ? { goalStatus: usage, goalRuntime } : {}), ...(query.has("fullaccess") ? { toolApprovalMode: "yolo" as const } : {}), ...(query.has("effort") ? { effort: query.get("effort") ?? "" } : {}), ...(query.has("modelref") ? { modelRef: query.get("modelref") ?? "" } : {}), ...(query.has("trustpending") ? { toolApprovalMode: "ask" as const, approvalDefault: { defaulted: true, writesConfined: true, trust: "" as const, trustable: true } } : {}) };
+    st.running = this.driverRunning ?? st.running;
     if (STATUS_MS > 0) await new Promise((r) => setTimeout(r, STATUS_MS));
     if (!JOBS) return st;
     const jobs = Array.from({ length: JOBS }, (_, i) => ({
@@ -347,10 +407,22 @@ class BenchPort extends MockPort {
     return super.switchBranch(name);
   }
 
+  async versionNotes(version: string) {
+    if (!query.has("versionlayout")) return super.versionNotes(version);
+    return { version, markdown: "# Release notes\n\nDownload and rollback improvements.", cached: false };
+  }
+
   async goToVersion() {}
 
   onUpdateProgress(cb?: (p: UpdateProgress) => void) {
     if (cb && query.has("update")) queueMicrotask(() => cb({ version: "2.43.0", phase: "ready", received: 0, total: 0 }));
+    const phase = query.get("versionlayout");
+    if (cb && (phase === "downloading" || phase === "verifying" || phase === "ready")) {
+      queueMicrotask(() => cb({
+        version: query.has("rollback") ? "2.55.0" : "2.57.0", phase,
+        received: 178_900_000, total: 183_900_000,
+      }));
+    }
     return () => {};
   }
 
@@ -395,6 +467,7 @@ const WORKSPACES = Number(query.get("ws") ?? 0);
 const PREF = query.get("pref");
 const ONBOARDING = query.has("onboarding");
 const SESSIONS = Number(query.get("sess") ?? 0);
+const ROW_TITLES = ["rx home目录里有没有 obsidian 的笔记仓库，帮我整理一下", "obsidian 插件同步方案怎么选", "查一下 studio 最近一次发布改了什么", "阅读一下最近的提交记录并总结"];
 // ?turns= is how long the conversation being opened already is.
 const TURNS = Number(query.get("turns") ?? 0);
 const STATUS_MS = Number(query.get("statusms") ?? 0);
@@ -402,6 +475,7 @@ const SWITCH_MS = Number(query.get("switchms") ?? 0);
 // ?queue= is how many lines are already waiting when the window opens.
 const QUEUE = Number(query.get("queue") ?? 0);
 const QUEUE_BODY = query.has("queuebody");
+const QUEUE_STATES = query.has("queuestates");
 // ?queueimages makes the first seeded line a steer that carries a picture.
 const QUEUE_IMAGES = query.has("queueimages");
 const JOBS = Number(query.get("jobs") ?? 0);
@@ -409,19 +483,26 @@ const JOBS = Number(query.get("jobs") ?? 0);
 // window can be seen before the kernel has named a single folder.
 const TREE_AT = performance.now() + Number(query.get("treems") ?? 0);
 // ?panes=0 opens the window with no conversation open; ?panes=N opens N.
+// ?tree=none answers every tree read with no folders.
 const PANES = query.has("panes") ? Number(query.get("panes")) : 1;
-const NO_PANES = PANES === 0;
 
 class BenchHub extends MockHub {
   readonly feeds = new Map<string, BenchPort>();
 
+  constructor() {
+    super(PANES);
+  }
+
   // ?search=1 answers every query with two conversations that say it.
   async searchHistory(q: string) {
     if (!query.has("search")) return super.searchHistory(q);
-    return [
-      { path: "/sessions/mock.jsonl", id: "mock", snippet: `…上周讨论过要不要把 ${q} 的轮换放进发布流程，结论是每月一次…`, role: "assistant", messageIndex: 4, score: 2 },
-      { path: "/sessions/older.jsonl", id: "older", snippet: `怎么把 ${q} 配到预发环境里？`, role: "user", messageIndex: 0, score: 1 },
-    ];
+    return {
+      hits: [
+        { path: "/sessions/mock.jsonl", id: "mock", snippet: `…上周讨论过要不要把 ${q} 的轮换放进发布流程，结论是每月一次…`, role: "assistant", messageIndex: 4, score: 2 },
+        { path: "/sessions/older.jsonl", id: "older", snippet: `怎么把 ${q} 配到预发环境里？`, role: "user", messageIndex: 0, score: 1 },
+      ],
+      index: { state: "ready", indexed: 2, total: 2, failed: 0, partial: false },
+    };
   }
 
   private readonly settingsPort = new BenchPort();
@@ -436,31 +517,30 @@ class BenchHub extends MockHub {
     return port;
   }
 
-  runtimes(): Promise<RuntimeView[]> {
-    if (NO_PANES) return Promise.resolve([]);
-    if (PANES <= 1) return super.runtimes();
-    return Promise.resolve(
-      Array.from({ length: PANES }, (_, i) => ({
-        id: `r${i + 1}`,
-        base: i === 0 ? "" : `/rt/r${i + 1}`,
-        root: "~/projects/DeepSeek-Reasonix",
-        name: "DeepSeek-Reasonix",
-        sessionPath: `/sessions/pane-${i + 1}.jsonl`,
-      })),
-    );
-  }
-
   async moveSessionTo(path: string, target: string) {
     (window.__moves ??= []).push({ path, target });
     return super.moveSessionTo(path, target);
   }
 
-  tree(): Promise<TreeWorkspace[]> {
+  // ?slowarchive=<ms>: one project with 27 active and 2127 archived conversations,
+  // whose archived read answers after that many milliseconds.
+  tree(window?: TreeWindow): Promise<TreeWorkspace[]> {
+    const slow = Number(query.get("slowarchive") ?? "");
+    if (slow > 0) {
+      const archived = window?.scope === "archived";
+      const rows = Array.from({ length: archived ? 8 : 6 }, (_, i) => ({
+        path: `/sessions/${archived ? "old" : "new"}-${i}.jsonl`, name: `${archived ? "old" : "new"}-${i}`,
+        title: `${archived ? "归档的" : "活跃的"}会话 ${i + 1}`, turns: i + 1, archived,
+      }));
+      const answer = [{ root: "~/projects/workspace-0", name: "workspace-0", remembered: true, open: true, total: 2154, archived: 2127, remaining: archived ? 2119 : 21, sessions: rows }];
+      return new Promise((resolve) => setTimeout(() => resolve(answer), archived ? slow : 0));
+    }
     const wait = TREE_AT - performance.now();
-    if (wait > 0) return new Promise((resolve) => setTimeout(() => resolve(this.tree()), wait));
-    if (!WORKSPACES) return super.tree();
-    return Promise.resolve(
-      Array.from({ length: WORKSPACES }, (_, w) => ({
+    if (wait > 0) return new Promise((resolve) => setTimeout(() => resolve(this.tree(window)), wait));
+    if (query.get("tree") === "none") return Promise.resolve([]);
+    if (!WORKSPACES) return super.tree(window);
+    return super.runtimes().then((runtimes) =>
+      this.recentTree(Array.from({ length: WORKSPACES }, (_, w) => ({
         root: `~/projects/workspace-${w}`,
         name: `workspace-${w}`,
         remembered: true,
@@ -468,10 +548,15 @@ class BenchHub extends MockHub {
         sessions: this.placed(`~/projects/workspace-${w}`, Array.from({ length: SESSIONS }, (_, s) => ({
           path: `/sessions/w${w}-s${s}.jsonl`,
           name: `w${w}-s${s}`,
-          title: `第 ${s} 次会话，标题是内核起的一句话`,
+          title: query.has("rows") ? ROW_TITLES[s % ROW_TITLES.length] : `第 ${s} 次会话，标题是内核起的一句话`,
           turns: (s % 40) + 1,
+          runtimeId: runtimes.find((runtime) => runtime.sessionPath === `/sessions/w${w}-s${s}.jsonl`)?.id,
+          ...(query.has("rows") ? {
+            lastActiveAt: Date.now() - (9 + s) * 86_400_000,
+            versions: s % 2 === 1 ? [{ path: `/sessions/w${w}-s${s}-v1.jsonl`, name: `w${w}-s${s}-v1`, title: ROW_TITLES[s % ROW_TITLES.length], turns: 1 }] : undefined,
+          } : {}),
         }))),
-      })),
+      })), window),
     );
   }
 }
@@ -490,10 +575,16 @@ createRoot(document.getElementById("root")!).render(<App hub={hub} />);
 declare global {
   interface Window {
     __moves?: { path: string; target: string }[];
+    __sent?: string[];
     // Feeds every open pane, so a split-view measurement costs what two live
     // conversations really cost.
     __feed: (ev: WireEvent) => void;
     __panes: () => number;
+    // Answer every completion request with this one, as the kernel would for a command typed in full.
+    __complete: (answer: import("../src/port/port").Completion) => void;
+    __previewFiles: (files: Record<string, { kind: PreviewInfo["kind"]; text?: string; base64?: string }>) => void;
+    // Sub-agent runs the kernel would list, each with the conversation it would return.
+    __subagents: (runs: { run: SubagentRun; messages: HistoryMessage[] }[]) => void;
     // What folding a stored transcript into cards costs on its own, with no
     // frame in it: the step between the read answering and the first paint.
     __foldCost: () => number;
@@ -505,11 +596,32 @@ declare global {
     __refuse: (method: string, message: string) => void;
     // Put a notice in the window's corner the way a failed setting does.
     __toast: (text: string) => void;
+    __syntax: { apply: typeof applyPack; mount: typeof mountEditor };
   }
 }
 window.__toast = pushToast;
+window.__syntax = { apply: applyPack, mount: mountEditor };
 window.__feed = (ev) => hub.feeds.forEach((p) => p.feed(ev));
 window.__panes = () => hub.feeds.size;
+const fixtureBytes = (f: { text?: string; base64?: string }) =>
+  f.base64 !== undefined ? Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0)) : new TextEncoder().encode(f.text ?? "");
+window.__previewFiles = (files) => hub.feeds.forEach((port) => {
+  port.workspacePreviewInfo = async (ref) => ({
+    ref, kind: files[ref.path].kind, size: fixtureBytes(files[ref.path]).length,
+    version: "fixture", limit: 32 << 20, readOnly: false,
+  });
+  port.workspacePreviewContent = async (ref) => ({
+    data: fixtureBytes(files[ref.path]).buffer, version: "fixture",
+  });
+});
+window.__subagents = (runs) => hub.feeds.forEach((port) => {
+  port.subagents = async () => runs.map((r) => r.run);
+  port.subagentTranscript = async (ref) => {
+    const found = runs.find((r) => r.run.ref === ref)!;
+    return { run: found.run, messages: found.messages, after: 0, next: found.messages.length, total: found.messages.length, live: false };
+  };
+});
+window.__complete = (answer) => hub.feeds.forEach((port) => { port.complete = async () => answer; });
 window.__refuse = (method, message) => {
   (hub as unknown as Record<string, unknown>)[method] = () => Promise.reject(new Error(message));
 };
@@ -535,7 +647,7 @@ function settingCardFrame(kind: string): WireEvent {
     return { kind: "notice", level: "info", code: "setting_open", text: "助手需要改动 permissions.mode，只有你本人能改。", detail: "permissions.mode" } as WireEvent;
   }
   const elevated = kind === "elevated";
-  const id = elevated ? "peers.dispatch" : "ui.show_receipt";
+  const id = elevated ? "peers.dispatch" : "ui.show_changed_files";
   return {
     kind: "approval_request",
     approval: {

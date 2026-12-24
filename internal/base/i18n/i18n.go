@@ -77,17 +77,17 @@ type Messages struct {
 	RenameUsage            string // /rename with no args
 	RenameNoSession        string // /rename with no active session
 	RenameDoneFmt          string // /rename succeeded (one %s = new title)
-	ResumePickTitle        string // header in the interactive resume picker
-	ResumePickHint         string // keyboard hint in the interactive resume picker
 	ResumeRecoveryBadgeFmt string // recovery-copy badge — %s = short parent session id
-	ResumePickFilter       string // resume picker: typing narrows the list
-	ResumePickSearch       string // resume picker: label before the typed query
-	ResumePickNoMatch      string // resume picker: the query matches no session
 
 	// terminal transcript rows the kernel does not word.
 	TUIDeclinedFmt          string // an approval the user refused — %s tool, %s subject
 	NoticeUnappliedSteerFmt string // guidance that arrived too late for its turn — %s the guidance
 	NoticeExtSkippedFmt     string // an optional extension skipped, its sidecar not running — %s extension, %s point
+	NoticeCompactionFmt     string // a fold finished — %s how (one of the four below), %d tokens before, %d after
+	CompactionHowSummarized string
+	CompactionHowDegraded   string
+	CompactionHowArchived   string
+	NoticeJobStartedFmt     string // a background job started — %s its label, else its id
 	NoticeJobFinishedFmt    string // a background job ended — %s its label, else its id
 	NoticeJobKilledFmt      string // a background job was killed — %s its label, else its id
 	NoticeJobFailedFmt      string // a background job failed — %s its label, else its id
@@ -107,6 +107,8 @@ type Messages struct {
 	ChatThinking                    string // live reasoning marker label, e.g. "thinking…"
 	ChatThoughtForFmt               string // collapsed reasoning summary, "%d" = elapsed s
 	ChatWorkedForFmt                string // end-of-turn line, "%s" = the turn's run time
+	ChatImageAttachedFmt            string // a restored turn's attachment line, "%d" = how many images
+	ChatFromDeviceFmt               string // where a restored user turn came from, "%d" = device number
 	ChatStatusThinkingFmt           string // "%s thinking… (%s · %s cancels)" — %s = spinner, %s = elapsed, %s = interrupt key
 	TurnPhaseWorking                string // host turn_phase label: working
 	TurnPhaseChecking               string // host turn_phase label: checking
@@ -171,7 +173,9 @@ type Messages struct {
 	NotifyMessages
 	SlashHintMessages
 	QueueMessages
+	ResumePickerMessages
 	GoalMessages
+	UsageMessages
 	SettingMessages
 	ApprovalNeededFmt              string // notification text for a pending approval, tool only
 	ApprovalNeededWithSubjectFmt   string // notification text for a pending approval with subject
@@ -410,12 +414,6 @@ type Messages struct {
 	SlashCopyListHeader  string // header shown before the numbered list
 	SlashExportDoneFmt   string // "/export" succeeded, %s = file path
 	SlashExportEmpty     string // no messages to export
-	ArgSkillShow         string // /skills show
-	ArgSkillNew          string // /skills new
-	ArgSkillPaths        string // /skills paths
-	ArgMcpAdd            string // /mcp add
-	ArgMcpRemove         string // /mcp remove
-	ArgMcpConnected      string // /mcp remove <server> tag
 	ArgHooksList         string // /hooks list
 	ArgModelCurrent      string // /model <ref> active tag
 	ArgEffortAuto        string // /effort auto
@@ -760,6 +758,10 @@ type Messages struct {
 	// usage / help
 	UsageBody             string // full multi-line help text
 	StandaloneConsoleHint string
+	// MinttyConsoleHint is shown instead of the usage text when stdin or stdout is a Cygwin or MSYS terminal, which a Windows program cannot drive as a console.
+	MinttyConsoleHint string
+	// OpenedNestedWithoutAskingFmt is the notice after open_projects added folders inside the workspace on the user's standing setting; the arguments are a count and the paths.
+	OpenedNestedWithoutAskingFmt string
 
 	// Feedback is the /feedback list standing and refusal wording.
 	Feedback FeedbackText

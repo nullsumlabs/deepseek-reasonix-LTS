@@ -93,26 +93,24 @@ func prepareServeFrontend(opts serveFrontendOptions) (_ *serveFrontendResources,
 		}
 	}()
 
-	if opts.portFile != "" || opts.command == "web" || opts.openBrowser {
-		if opts.command == "web" {
-			resources.listener, err = listenWebWithPortRetry(opts.address)
-		} else {
-			resources.listener, err = net.Listen("tcp", opts.address)
-		}
-		if err != nil {
+	if opts.command == "web" {
+		resources.listener, err = listenWebWithPortRetry(opts.address)
+	} else {
+		resources.listener, err = net.Listen("tcp", opts.address)
+	}
+	if err != nil {
+		return nil, err
+	}
+	resources.displayAddr = resources.listener.Addr().String()
+	requested, selected := requestedPort(opts.address), requestedPort(resources.displayAddr)
+	if opts.command == "web" && requested != 0 && requested != selected {
+		fmt.Fprintf(os.Stderr, "  port %d is in use; using %d instead\n", requested, selected)
+	}
+	if opts.portFile != "" {
+		if err = writeServeAddrFile(opts.portFile, resources.displayAddr); err != nil {
 			return nil, err
 		}
-		resources.displayAddr = resources.listener.Addr().String()
-		requested, selected := requestedPort(opts.address), requestedPort(resources.displayAddr)
-		if opts.command == "web" && requested != 0 && requested != selected {
-			fmt.Fprintf(os.Stderr, "  port %d is in use; using %d instead\n", requested, selected)
-		}
-		if opts.portFile != "" {
-			if err = writeServeAddrFile(opts.portFile, resources.displayAddr); err != nil {
-				return nil, err
-			}
-			resources.artifacts = append(resources.artifacts, opts.portFile)
-		}
+		resources.artifacts = append(resources.artifacts, opts.portFile)
 	}
 	if opts.pidFile != "" {
 		if err = writeServePidFile(opts.pidFile); err != nil {
@@ -217,13 +215,6 @@ func serveFrontendLoop(ctrl *control.Controller, srv serveHost, resources *serve
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv.StartRecoveryGC(ctx)
-	if resources.listener == nil {
-		if err := srv.RunGraceful(ctx, opts.address); err != nil {
-			fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, err)
-			return 1
-		}
-		return 0
-	}
 	var serveErr error
 	if opts.openBrowser {
 		sessionID := ""
@@ -256,6 +247,7 @@ func runServeWithOptions(args []string, opts serveRunOptions) int {
 	model := fs.String("model", "", "provider name (default: config default_model)")
 	profileFlag := fs.String("profile", "", "deprecated: use --preset (economy|balanced|delivery)")
 	presetFlag := fs.String("preset", "balanced", presetFlagUsage())
+	agentComposition := fs.String("agent-composition", "", "Agent composition ID (builtin:, user: or project:)")
 	maxSteps := fs.Int("max-steps", 0, "one-off max tool-call rounds (0 = automatic)")
 	addr := fs.String("addr", "127.0.0.1:8787", "listen address")
 	resume := fs.String("resume", "", "resume a saved session file")
@@ -270,7 +262,9 @@ func runServeWithOptions(args []string, opts serveRunOptions) int {
 	auth := fs.String("auth", "", authHelp)
 	token := fs.String("token", "", "pre-shared token for auth=token (auto-generated if empty)")
 	password := fs.String("password", "", "password for auth=password (use --hash-password to store a hash instead)")
-	hashPassword := fs.Bool("hash-password", false, "print a bcrypt hash of --password and exit")
+	passwordFile := fs.String("password-file", "", "read the auth=password password from this file (overrides --password; keeps the secret out of argv)")
+	hashPassword := fs.Bool("hash-password", false, "print a bcrypt hash of --password or --password-file and exit")
+	allowOpenNetwork := fs.Bool("allow-open-network", false, "allow --auth none on an address other machines can reach (anyone on the network can then read sessions and history)")
 	behindProxy := fs.Bool("behind-proxy", false, "trust X-Forwarded-For / X-Forwarded-Proto headers from a reverse proxy")
 	publicURL := fs.String("public-url", "", "the address a phone opens to reach this server, e.g. https://agent.example.com behind a TLS proxy; used for the share link and its QR code")
 	portFile := fs.String("port-file", "", "write the actual bound listen address (host:port) to this file after binding")
@@ -319,7 +313,7 @@ func runServeWithOptions(args []string, opts serveRunOptions) int {
 		return 2
 	}
 
-	if code, done := printPasswordHash(*hashPassword, *password); done {
+	if code, done := printPasswordHash(*hashPassword, *password, *passwordFile); done {
 		return code
 	}
 
@@ -339,10 +333,14 @@ func runServeWithOptions(args []string, opts serveRunOptions) int {
 	// Build serve config, merging CLI flags over config file.
 	serveCfg, code := serveConfigFromFlags(opts.command, authExplicit, cfg.Serve, serveFlagValues{
 		auth: *auth, token: *token, tokenFile: *tokenFile,
-		password: *password, behindProxy: *behindProxy,
+		password: *password, passwordFile: *passwordFile, behindProxy: *behindProxy,
 	})
 	if code != 0 {
 		return code
+	}
+	if err := serve.OpenBindRefusal(serveCfg, *addr, *allowOpenNetwork); err != nil {
+		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, err)
+		return 2
 	}
 
 	// Own the active session file for the server's lifetime; the serve
@@ -381,6 +379,7 @@ func runServeWithOptions(args []string, opts serveRunOptions) int {
 	// rebuilds this controller in place before the normal web UI is exposed.
 	paneSink := reporter.Wrap(bc)
 	ctrl, err := setupProfileWithOverrides(ctx, *model, *maxSteps, false, paneSink, profile, cliBuildOverrides{
+		AgentComposition: freshCompositionName(*agentComposition, resumeSession), Composition: resumedComposition(resumeSession),
 		NativeSurfaces: true,
 		// The project named on the command line, empty when there was none: boot
 		// then falls back to the working directory exactly as before.
@@ -439,7 +438,7 @@ func applyServePassword(serveCfg *config.ServeConfig, password string) int {
 		serveCfg.PasswordHash = h
 	}
 	if serveCfg.AuthMode == "password" && strings.TrimSpace(serveCfg.PasswordHash) == "" {
-		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, "auth mode password requires --password or serve.password_hash")
+		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, "auth mode password requires --password-file, --password or serve.password_hash")
 		return 1
 	}
 	return 0
@@ -448,11 +447,12 @@ func applyServePassword(serveCfg *config.ServeConfig, password string) int {
 // serveFlagValues are the serve flags whose effect lands on the serve config
 // rather than on the frontend.
 type serveFlagValues struct {
-	auth        string
-	token       string
-	tokenFile   string
-	password    string
-	behindProxy bool
+	auth         string
+	token        string
+	tokenFile    string
+	password     string
+	passwordFile string
+	behindProxy  bool
 }
 
 // serveConfigFromFlags merges the serve flags over the config file. Both
@@ -485,7 +485,12 @@ func serveConfigFromFlags(command string, authExplicit bool, base config.ServeCo
 		return serveCfg, 1
 	}
 	serveCfg.AuthMode = mode
-	if code := applyServePassword(&serveCfg, flags.password); code != 0 {
+	password, err := servePassword(flags.password, flags.passwordFile)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, i18n.M.ErrorPrefix, err)
+		return serveCfg, 1
+	}
+	if code := applyServePassword(&serveCfg, password); code != 0 {
 		return serveCfg, code
 	}
 	return serveCfg, 0

@@ -206,6 +206,12 @@ func TestHumanSize(t *testing.T) {
 		{500, "500 B"},
 		{2048, "2.0 KiB"},
 		{19_000_000, "18.1 MiB"},
+		// Sizes just under the next unit round up to it: show "1.0 MiB",
+		// never "1024.0 KiB".
+		{1_048_524, "1023.9 KiB"},
+		{1_048_525, "1.0 MiB"},
+		{1_048_575, "1.0 MiB"},
+		{1_023, "1023 B"},
 	}
 	for _, tt := range tests {
 		if got := humanSize(tt.bytes); got != tt.want {
@@ -620,7 +626,7 @@ func TestFetchBytesSizedRequiresExactReleaseAssetLength(t *testing.T) {
 
 func npmLayout(t *testing.T, pkgName string) string {
 	t.Helper()
-	pkg := filepath.Join(t.TempDir(), "node_modules", "@reasonix", "cli-win32-x64")
+	pkg := filepath.Join(testenv.TempDir(t), "node_modules", "@reasonix", "cli-win32-x64")
 	if err := os.MkdirAll(filepath.Join(pkg, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +643,7 @@ func npmLayout(t *testing.T, pkgName string) string {
 
 func brewLayout(t *testing.T) (exe, link string) {
 	t.Helper()
-	root := t.TempDir()
+	root := testenv.TempDir(t)
 	dir := filepath.Join(root, "Caskroom", "reasonix", "2.31.0")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -704,13 +710,13 @@ func TestApplyCLIReleaseRefusesManagedInstallsWithoutTouchingThem(t *testing.T) 
 }
 
 func TestUpgradeStillReplacesUnmanagedBinaries(t *testing.T) {
-	plain := filepath.Join(t.TempDir(), "reasonix")
+	plain := filepath.Join(testenv.TempDir(t), "reasonix")
 	if err := os.WriteFile(plain, []byte("old"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	wrapper := npmLayout(t, "reasonix")
 	foreign := npmLayout(t, "some-other-package")
-	otherCask := filepath.Join(t.TempDir(), "Caskroom", "other", "1.0", "reasonix")
+	otherCask := filepath.Join(testenv.TempDir(t), "Caskroom", "other", "1.0", "reasonix")
 	for _, exe := range []string{plain, wrapper, foreign, otherCask} {
 		useExecutable(t, exe)
 		if err := checkSelfReplaceable(); err != nil {

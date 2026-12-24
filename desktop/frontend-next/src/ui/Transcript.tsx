@@ -1,20 +1,24 @@
-import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { t } from "../i18n";
+import { useEarlierFold } from "./EarlierFold";
 import type { Item, Waiting } from "../state/session";
 import type { ExtensionSurface } from "../port/wire";
 import type { AgentPort, ApprovalVerdict, Checkpoint, RewindPlan, RewindResult, RewindScope } from "../port/port";
 import { Hero } from "./Hero";
 import { Await } from "./Await";
-import { ToolCard } from "./cards/ToolCard";
+import { ToolCard } from "./cards/ToolCardSafe";
 import { Boundary } from "./Boundary";
 import { LazyChart } from "./chart/LazyChart";
 import { chartOfTool } from "./chart/spec";
 import { GuardianCard } from "./cards/GuardianCard";
 import { ApprovalCard, type PlanAction } from "./cards/ApprovalCard";
 import { AskCard } from "./cards/AskCard";
+import { revealNested } from "./cards/nestreveal";
 import { SurfaceCard, surfaceTool } from "./surface/SurfaceCard";
 import { ElicitCard } from "./cards/ElicitCard";
 import { SayCard, type ReplyActions } from "./cards/SayCard";
+import { DeliveryCard } from "./document/DeliveryCard";
+import { deliveriesByReply } from "./document/deliveries";
 import { CompactionCard } from "./cards/CompactionCard";
 import { WorkedLine } from "./cards/WorkedLine";
 import { ReadsCard } from "./cards/ReadsCard";
@@ -23,32 +27,39 @@ import { NoticeCard } from "./cards/NoticeCard";
 import { RememberCard } from "./cards/RememberCard";
 import { ExtensionCard } from "./cards/ExtensionCard";
 import { toolChangedFile, toolFailed } from "./cards/outcome";
-import { drawn, foldStats, repeatedSpeakers, sameMembers, transcriptRows, type Shown } from "./turnrows";
+import { foldEarlier } from "./activityEarlier";
+import { ActivityHead, staggered } from "./ActivityHead";
+import { NewAnswerLine, useNewAnswerAnchor } from "./NewAnswerLine";
+import { WorkLanes } from "./cards/SubagentGroup";
+import { drawn, eachCall, foldStats, repeatedSpeakers, sameMembers, transcriptRows, type Shown } from "./turnrows";
 import { BroughtResults } from "./BroughtResults";
-import { ReceiptSlot } from "./ReceiptSlot";
 import { WorkFold } from "./WorkFold";
-import { opensTurn, useBlocks } from "./blocks";
+import { opensTurn, useBlocks, useBlockKeys } from "./blocks";
+import { useHistoryAnchor, useOlderPageIntent } from "./useHistoryAnchor";
+import { HistoryPageControl } from "./HistoryPageControl";
+import type { HistoryPaging } from "./useHistoryPages";
 import { Rail, type RailMark } from "./Rail";
+import { railMarks } from "./railmarks";
 import { StudioIcon } from "./StudioIcon";
 import { LiveWork, useStartsOpen } from "../state/foldpref";
-import { landingBox, useFindLanding, useFindPaint } from "./findland";
+import { glide, landingBox, renderedBox, useFindLanding, useFindPaint } from "./findland";
 import { ScrollJump } from "./ScrollJump";
 import { landing as landingOf, type Direction } from "./jumpreach";
 import { chunkText, heldBlocks, type Held } from "./chunk_text";
 
 interface Props {
+  historyPaging?: HistoryPaging;
   items: Item[];
-  port?: Pick<AgentPort, "workspaceImageURL"> & Partial<Pick<AgentPort, "surfaceAction" | "surfaceActionState" | "cancelQueued" | "engageQuestion" | "stopToolCall">>;
-  // Changes only when the transcript's composition does — see state/session.
+  port?: Pick<AgentPort, "workspaceImageURL"> & Partial<Pick<AgentPort, "surfaceAction" | "surfaceActionState" | "cancelQueued" | "engageQuestion" | "stopToolCall" | "refinePrompt" | "toolOutput">>;
   revision: number;
   waiting: Waiting;
   scroll: RefObject<HTMLDivElement | null>;
   hidden: boolean;
-  // A request from outside to show one tool call — the run graph asking for the
-  // node you clicked. The nonce, not the id, is what makes asking twice land
-  // twice; null while nothing has been asked for.
-  focus: { call: string; n: number } | null;
-  find?: { id: string; nth: number; n: number } | null;
+  // A request from outside to show one tool call or row — the run graph asking for
+  // the node you clicked, the plan strip for its card. The nonce, not the id, is
+  // what makes asking twice land twice; null while nothing has been asked for.
+  focus: { call: string; n: number } | { item: string; n: number } | null;
+  find?: { id: string; nth: number; n: number; mode?: { regex?: boolean; caseSensitive?: boolean } } | null;
   query?: string;
   onApprove: (itemId: string, id: string, v: ApprovalVerdict) => Promise<void>;
   onFullAccess: (itemId: string) => Promise<void>;
@@ -56,8 +67,6 @@ interface Props {
   onAnswer: (itemId: string, id: string, answers: { questionId: string; selected: string[]; value?: Record<string, unknown> }[]) => Promise<void>;
   onForget: (itemId: string, name: string) => void;
   onSettings?: (at?: string) => void;
-  // Takes a still-queued line back. Only rows the kernel has given an
-  // item id can offer it, and only until the turn reads them.
   onExtInvoke: (name: string) => void;
   // Views published against a tool call, keyed by anchor. A card looks itself
   // up here rather than being handed one, so an arriving takeover repaints the
@@ -68,14 +77,17 @@ interface Props {
   reply?: ReplyActions;
   // Rewriting a message: the turn it takes back, and what to send instead.
   onResend?: (turn: number, text: string) => Promise<void>;
+  onWithdraw?: (itemId: string) => void | Promise<void>;
   onExtSubmit: (pluginId: string, surfaceId: string, values: Record<string, unknown>) => void | Promise<void>;
   // The checkpoint each user card can return to, keyed by item id. Absent for a
   // card whose turn could not be matched — see state/checkpoints.
   needsProject: boolean;
   onOpenProject: () => void;
   onKeepHere: () => void;
+  onSuggest?: (text: string) => void;
   foldWork?: boolean;
   turnRunning?: boolean;
+  scope?: string;
   checkpoints: Map<string, Checkpoint>;
   onPrepareRewind: (turn: number, scope: RewindScope) => Promise<RewindPlan>;
   onPrepareFileRevert: (path: string) => Promise<RewindPlan>;
@@ -91,7 +103,7 @@ interface Props {
   brought?: { ids: string[]; bring: (id: string) => void; dismiss: (id: string) => void };
 }
 
-export function Transcript({ items, port, entering, onEntered, brought, revision, waiting, scroll, hidden, focus, find, query, onApprove, onFullAccess, onPlan, onAnswer, onForget, onSettings, onExtInvoke, onExtSubmit, reply, onResend, takeovers = {}, checkpoints, onPrepareRewind, onCommitRewind, onPrepareFileRevert, onCommitFileRevert, needsProject, onOpenProject, onKeepHere, foldWork = false, turnRunning = false }: Props) {
+export function Transcript({ items: every, port, historyPaging, entering, onEntered, brought, revision, waiting, scroll, hidden, focus, find, query, onApprove, onFullAccess, onPlan, onAnswer, onForget, onSettings, onExtInvoke, onExtSubmit, reply, onResend, onWithdraw, takeovers = {}, checkpoints, onPrepareRewind, onCommitRewind, onPrepareFileRevert, onCommitFileRevert, needsProject, onOpenProject, onKeepHere, onSuggest, foldWork = false, turnRunning = false, scope = "" }: Props) {
   // A block the selection touches must not leave the DOM. Unmounting the node a
   // selection is anchored to makes the browser remap that selection onto
   // whatever is still mounted — which reads as "I selected up there and the
@@ -99,6 +111,7 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
   // neither end inside it, is held as plain text from the data: mounting its
   // cards in one synchronous render is what made a long drag freeze.
   const [held, setHeld] = useState<Map<number, Held>>(new Map());
+  const { items, bar: earlierBar } = useEarlierFold(every);
 
   // Stick to the bottom only while the reader is already there; scrolling up
   // must not be yanked back by incoming frames.
@@ -120,17 +133,10 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
   const wasAt = useRef(0);
   // Scroll events before this moment are the browser's, not the reader's.
   const quiet = useRef(0);
+  const landing = useRef(0);
 
-  // Scrolls inside the layout pass, not on the next frame. Deferring it left a
-  // window where the DOM had grown and the scroller had not moved yet, and the
-  // reveal clock — which appends characters on its own rAF — kept reopening it:
-  // two loops chasing each other, measured as the distance to the bottom
-  // swinging 0→142px through the whole stream. That swing is the jitter.
-  // Writing the scroller's own scrollTop rather than asking an element to bring
-  // itself into view: scrollIntoView resolves alignment against every scrollable
-  // ancestor, and a throttled CPU spent 13% of its self time in it — this runs
-  // twice per streamed delta, from the layout effect and from the size observer.
-  // The scroller is right here and "the bottom" is one assignment against it.
+  // Following must settle inside the layout pass. scrollIntoView also moves
+  // ancestor scrollers, so this owner writes only its own viewport.
   const follow = useCallback(() => {
     const root = scroll.current;
     if (!root) return;
@@ -141,7 +147,7 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
     });
   }, [scroll]);
 
-  useFindPaint(flow, hidden, query ?? "", find?.id ?? null, find?.nth ?? 0);
+  useFindPaint(flow, hidden, query ?? "", find?.id ?? null, find?.nth ?? 0, find?.mode);
 
   useEffect(() => {
     const onSelect = () => {
@@ -172,6 +178,7 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
   // and a gesture that just left the bottom must not also license going back to
   // it. Only a downward one does.
   const release = useCallback(() => {
+    landing.current++;
     gesture.current = 0;
     if (!at.current) return;
     at.current = false;
@@ -182,6 +189,7 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
     const root = scroll.current;
     if (!root) return;
     const mark = () => {
+      landing.current++;
       gesture.current = performance.now();
     };
     const onWheel = (e: WheelEvent) => (e.deltaY < 0 ? release() : mark());
@@ -305,9 +313,8 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
   // pass then puts the message itself under the reader. Marked as a gesture,
   // or the follow would read this scroll as the transcript moving and stay
   // pinned to the bottom the reader just left.
-  const landing = useRef(0);
   const land = useCallback(
-    (block: number, into: number, selector: string, clear = 12, then?: (found: HTMLElement, root: HTMLElement) => boolean) => {
+    (block: number, into: number, selector: string, clear = 12, then?: (found: HTMLElement, root: HTMLElement) => boolean, highlight = true) => {
       const root = scroll.current;
       const inner = flow.current;
       if (!root || !inner) return;
@@ -321,12 +328,12 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
       // in the window" — writing that back as scrollTop barely moves anything.
       const topOf = (el: HTMLElement) => el.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
       // A caller that can place a mounted target itself spares the row-top hop.
-      const ready = then && inner.querySelector<HTMLElement>(selector);
-      if (ready && then(ready, root)) return;
+      const ready = inner.querySelector<HTMLElement>(selector);
+      if (ready && then?.(ready, root)) return;
       const chunk = inner.querySelectorAll<HTMLElement>(".chunk")[block];
-      if (chunk) root.scrollTop = topOf(chunk) + into * chunk.offsetHeight - clear;
+      if (!ready && chunk) root.scrollTop = topOf(chunk) + into * chunk.offsetHeight - clear;
       const settle = (tries: number, last = NaN) => {
-        if (mine !== landing.current) return;
+        if (mine !== landing.current || !inner.isConnected) return;
         const found = inner.querySelector<HTMLElement>(selector);
         if (found) {
           const el = landingBox(found);
@@ -338,14 +345,14 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
             requestAnimationFrame(() => settle(tries - 1, top));
             return;
           }
-          el.setAttribute("data-hit", "");
-          setTimeout(() => el.removeAttribute("data-hit"), 1200);
+          if (highlight) { el.setAttribute("data-hit", ""); setTimeout(() => el.removeAttribute("data-hit"), 1200); }
           then?.(found, root);
           return;
         }
         if (tries > 0) requestAnimationFrame(() => settle(tries - 1));
       };
-      requestAnimationFrame(() => settle(20));
+      if (ready) glide(root, topOf(renderedBox(ready)) - clear, () => mine === landing.current && inner.isConnected, () => settle(20));
+      else requestAnimationFrame(() => settle(20));
     },
     [scroll, flow],
   );
@@ -404,11 +411,18 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
     return () => ro.disconnect();
   }, [follow]);
 
-  // Only a message still being written can grow; anything else is final the
-  // moment it lands, so the split is exactly one card wide.
-  const last = items.length > 0 ? items[items.length - 1] : undefined;
+  let tail = items.length - 1;
+  while (tail >= 0) {
+    const item = items[tail];
+    if (item.t !== "user" || !item.pending) break;
+    tail--;
+  }
+  const last = items[tail];
   const live = last?.t === "say" && !last.done ? last : undefined;
-  const blocks = useBlocks(items, live ? items.length - 1 : items.length, revision);
+  const blocks = useBlocks(items, live ? tail : items.length, revision);
+  const blockKeys = useBlockKeys(blocks);
+  const loadOlder = useHistoryAnchor(historyPaging, scroll, blocks, hidden, landing, release, land);
+  useOlderPageIntent({ scroll, hidden, load: loadOlder, generation: landing });
 
   useFindLanding(find, query ?? "", hidden, blocks, live, land);
 
@@ -419,9 +433,10 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
     const at = new Map<string, { block: number; into: number }>();
     blocks.forEach((block, b) =>
       block.forEach((it, i) => {
-        if (it.t !== "tool") return;
         const into = block.length > 1 ? i / block.length : 0;
-        for (const id of [it.tool.id, ...it.children.map((c) => c.id)]) if (id) at.set(id, { block: b, into });
+        at.set(`[data-item="${CSS.escape(it.id)}"]`, { block: b, into });
+        if (it.t !== "tool") return;
+        for (const id of [it.tool.id, ...it.children.map((c) => c.id)]) if (id) at.set(`[data-call="${CSS.escape(id)}"]`, { block: b, into });
       }),
     );
     return at;
@@ -434,8 +449,10 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
   useEffect(() => {
     if (hidden || !focus || landed.current === focus.n) return;
     landed.current = focus.n;
-    const where = callBlock.get(focus.call);
-    if (where) land(where.block, where.into, `[data-call="${CSS.escape(focus.call)}"]`);
+    const selector = "item" in focus ? `[data-item="${CSS.escape(focus.item)}"]` : `[data-call="${CSS.escape(focus.call)}"]`;
+    if ("call" in focus) revealNested(focus.call);
+    const where = callBlock.get(selector);
+    if (where) land(where.block, where.into, selector);
   }, [hidden, focus, callBlock, land]);
 
   // Drawn is spent. Not "the animation finished" — reduced motion runs none,
@@ -454,29 +471,9 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
 
   const bring = brought?.bring;
   const onBring = useMemo(() => (bring ? (id: string) => { bring(id); resume(); } : undefined), [bring, resume]);
-  const rowProps = { onBring, owed, echoes, port, onApprove, onFullAccess, onPlan, onAnswer, onForget, onSettings, onExtInvoke, takeovers, onExtSubmit, onPrepareRewind, onCommitRewind, onPrepareFileRevert, onCommitFileRevert, reply, onResend };
+  const rowProps = { onBring, owed, echoes, port, onApprove, onFullAccess, onPlan, onAnswer, onForget, onSettings, onExtInvoke, takeovers, onExtSubmit, onPrepareRewind, onCommitRewind, onPrepareFileRevert, onCommitFileRevert, reply, onResend, onWithdraw };
 
-  // What you said, and where it sits. Derived from the same blocks the
-  // transcript renders, so a mark always knows which block holds it — that is
-  // what makes it locatable while the message itself is unmounted.
-  const marks: RailMark[] = [];
-  let offset = 0;
-  blocks.forEach((block, b) => {
-    const base = offset;
-    offset += block.length;
-    block.forEach((it, i) => {
-      if (it.t !== "user") return;
-      marks.push({
-        id: it.id,
-        text: it.text,
-        at: base + i,
-        block: b,
-        within: i,
-        of: block.length,
-        files: checkpoints.get(it.id)?.files ?? 0,
-      });
-    });
-  });
+  const marks = railMarks(blocks, (id) => checkpoints.get(id)?.files ?? 0);
 
   return (
     <div
@@ -486,16 +483,18 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
       ref={scroll}
       hidden={hidden}
     >
-      <Rail marks={marks} total={items.length} scroll={scroll} flow={flow} onJump={jumpTo} bound={!hidden} />
+      <Rail marks={marks} total={items.length} scroll={scroll} flow={flow} onJump={jumpTo} bound={!hidden} scope={scope} earlier={historyPaging?.earlier ?? 0} onLoadEarlier={historyPaging?.hasMore ? loadOlder : undefined} />
       <div className="flow-edge" aria-hidden="true" />
       {/* 空转录是「窗口的空白」，壁纸该在那儿；一有内容它就是内容了。 */}
-      <div className="flow" ref={flow} data-empty={items.length === 0 ? "" : undefined}>
-        {items.length === 0 && (
-          <Hero needsProject={needsProject} onOpen={onOpenProject} onKeep={onKeepHere} />
+      <div className="flow" ref={flow} data-empty={items.length === 0 && !historyPaging?.hasMore && !historyPaging?.busy && !historyPaging?.failed ? "" : undefined}>
+        <HistoryPageControl paging={historyPaging} load={loadOlder} />
+        {earlierBar}
+        {items.length === 0 && !historyPaging?.hasMore && !historyPaging?.busy && !historyPaging?.failed && (
+          <Hero needsProject={needsProject} onOpen={onOpenProject} onKeep={onKeepHere} onSuggest={onSuggest} />
         )}
         {blocks.map((block, i) => (
           <Block
-            key={i}
+            key={blockKeys[i]}
             items={block}
             checkpoints={checkpoints}
             watch={watch}
@@ -509,6 +508,7 @@ export function Transcript({ items, port, entering, onEntered, brought, revision
           />
         ))}
         {live && <Row it={live} {...rowProps} cp={checkpoints.get(live.id)} />}
+        {every.filter((it) => it.t === "user" && it.pending && it.queued === "steer").map((it) => <Row key={it.id} it={it} {...rowProps} />)}
         {brought && <BroughtResults items={items} ids={brought.ids} onDismiss={brought.dismiss} takeovers={takeovers} onExtInvoke={onExtInvoke} onPrepareFileRevert={onPrepareFileRevert} onCommitFileRevert={onCommitFileRevert} />}
         {waiting.ttftSince && <Await since={waiting.ttftSince} retry={waiting.retry} />}
         <div ref={end} className="flow-end" aria-hidden="true" />
@@ -560,6 +560,9 @@ const Block = memo(function Block({
   // Tool traffic is evidence for the answer, not a stack of equally important
   // messages; transcriptRows folds it and keeps each sentence above its own.
   const rows = transcriptRows(items, foldWork ? { running: tail } : undefined);
+  const newAnswerAt = useNewAnswerAnchor();
+  const deliveries = useMemo(() => deliveriesByReply(items), [items]);
+  const delivery = (id: string) => deliveries.has(id) ? <DeliveryCard files={deliveries.get(id)!} reply={rowProps.reply} /> : null;
   // Which runs of work are open, held here so re-hosting one under its sentence
   // does not close it.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
@@ -575,17 +578,21 @@ const Block = memo(function Block({
     }
     return "item" in row ? (
       <Fragment key={row.item.id}>
-        {opensTurn(row.item) && <hr className="turn-rule" />}
+        {row.item.id === newAnswerAt && <NewAnswerLine />}
+        {opensTurn(row.item) && row.item.id !== newAnswerAt && <hr className="turn-rule" />}
         <Row
           it={row.item}
           {...rowProps}
           cp={checkpoints.get(row.item.id)}
           settled={!row.activity?.some((item) => item.t === "tool" && item.running)}
-          afterAnswer={row.activity ? <ActivityGroup items={row.activity} checkpoints={checkpoints} opened={opened} onOpened={setOpened} {...rowProps} /> : undefined}
+          afterAnswer={row.activity || deliveries.has(row.item.id) ? <>{delivery(row.item.id)}{row.activity && <WorkLanes items={row.activity} port={rowProps.port} draw={(work) => <ActivityGroup items={work} checkpoints={checkpoints} opened={opened} onOpened={setOpened} {...rowProps} />} />}</> : undefined}
         />
       </Fragment>
     ) : (
-      <ActivityGroup key={`activity:${row.activity[0].id}`} items={row.activity} checkpoints={checkpoints} opened={opened} onOpened={setOpened} {...rowProps} />
+      <Fragment key={`activity:${row.activity[0].id}`}>
+        {row.activity.map((item) => <Fragment key={item.id}>{delivery(item.id)}</Fragment>)}
+        <WorkLanes items={row.activity} port={rowProps.port} draw={(work) => <ActivityGroup items={work} checkpoints={checkpoints} opened={opened} onOpened={setOpened} {...rowProps} />} />
+      </Fragment>
     );
   });
 
@@ -619,6 +626,7 @@ interface RowHandlers {
   onPrepareFileRevert: Props["onPrepareFileRevert"];
   reply: Props["reply"];
   onResend: Props["onResend"];
+  onWithdraw: Props["onWithdraw"];
   onCommitFileRevert: Props["onCommitFileRevert"];
 }
 
@@ -650,6 +658,9 @@ const ActivityGroup = memo(function ActivityGroup({
     [gid, onOpened],
   );
   const calls = items.reduce((count, item) => count + (item.t === "reads" ? item.tools.length : 1), 0);
+  const fold = useMemo(() => foldEarlier(items), [items]);
+  const [showEarlier, setShowEarlier] = useState(false);
+  const earlierCalls = fold.kinds.reduce((count, [, n]) => count + n, 0);
   const failures = items.reduce((count, item) => {
     if (item.t === "tool") return count + (toolFailed(item.tool) ? 1 : 0);
     if (item.t === "reads") return count + item.tools.filter(toolFailed).length;
@@ -657,18 +668,19 @@ const ActivityGroup = memo(function ActivityGroup({
   }, 0);
   return (
     <details className="activity-group" data-failed={failures ? "" : undefined} data-running={running ? "" : undefined} open={open} onToggle={(event) => event.currentTarget.open !== open && setOpen(event.currentTarget.open)}>
-      <summary>
-        <StudioIcon name={running ? "clock" : failures ? "warning" : "check"} className="activity-status-icon" />
-        <span className="activity-title">{t("执行过程")}</span>
-        {running && <span className="activity-running">{t("{n} 项运行中", { n: runs })}</span>}
-        {failures > 0 && <span className="activity-errors">{t("{n} 项失败", { n: failures })}</span>}
-        <span className="activity-count">{t("{count} 项操作", { count: calls })}</span>
-        <StudioIcon name="down" className="activity-fold-icon" />
-      </summary>
+      <ActivityHead items={items} open={open} runs={runs} failures={failures} calls={calls} />
       <div className="activity-body">
-        {items.map((item) => <Row key={item.id} it={item} activity {...rowProps} cp={checkpoints.get(item.id)} />)}
+        {fold.earlier.length > 0 && (
+          <button type="button" className="activity-earlier" data-action="activity.earlier" aria-expanded={showEarlier} onClick={() => setShowEarlier((v) => !v)}>
+            <span>{t("chat.n_earlier_steps", { n: earlierCalls })}</span>
+            <span className="activity-earlier-kinds">{fold.kinds.map(([verb, n]) => `${verb} ${n}`).join(" · ")}</span>
+            <StudioIcon name="down" />
+          </button>
+        )}
+        {staggered((showEarlier ? items : fold.recent).flatMap(eachCall), rowProps.owed).map(([item, k]) => (
+          <div key={item.id} className="step-slot" style={{ "--i": k } as CSSProperties}><Row it={item} activity {...rowProps} cp={checkpoints.get(item.id)} /></div>
+        ))}
       </div>
-      <p className="activity-note">{t("点击步骤可原位查看详情、结果或文件差异")}</p>
     </details>
   );
 });
@@ -690,7 +702,7 @@ const Row = memo(function Row({
   onAnswer,
   onExtInvoke,
   reply,
-  onResend,
+  onResend, onWithdraw,
   takeovers,
   onExtSubmit,
   cp,
@@ -720,6 +732,7 @@ const Row = memo(function Row({
           port={port}
           cp={cp}
           onResend={onResend}
+          onWithdraw={onWithdraw}
           onPrepareRewind={onPrepareRewind}
           onCommitRewind={onCommitRewind}
         />
@@ -743,6 +756,8 @@ const Row = memo(function Row({
             running={it.running}
             activity={activity}
             children={it.children}
+            readOutput={port?.toolOutput?.bind(port)}
+            omitted={it.omitted}
             takeover={it.tool.id ? takeovers[`tool:${it.tool.id}`] : undefined}
             onExtInvoke={onExtInvoke}
             onPrepareFileRevert={onPrepareFileRevert}
@@ -763,16 +778,14 @@ const Row = memo(function Row({
     case "guardian":
       return <GuardianCard g={it.g} />;
     case "approval":
-      return <ApprovalCard item={it} onApprove={onApprove} onFullAccess={onFullAccess} onPlan={onPlan} />;
+      return <><ApprovalCard item={it} onApprove={onApprove} onFullAccess={onFullAccess} onPlan={onPlan} />{afterAnswer}</>;
     case "ask":
-      return it.ask.questions.some(q => q.surface) ? <SurfaceCard item={it} onAnswer={onAnswer} port={port} /> : it.ask.origin ? <ElicitCard item={it} onAnswer={onAnswer} /> : <AskCard item={it} onAnswer={onAnswer} onEngage={port?.engageQuestion?.bind(port)} />;
+      return it.ask.questions.some(q => q.surface) ? <SurfaceCard item={it} onAnswer={onAnswer} port={port} /> : it.ask.origin ? <ElicitCard item={it} onAnswer={onAnswer} /> : <AskCard item={it} onAnswer={onAnswer} onEngage={port?.engageQuestion?.bind(port)} refine={port?.refinePrompt?.bind(port)} />;
     case "compaction":
       return <CompactionCard c={it.c} done={it.done} />;
 
     case "remember":
       return <RememberCard m={it.m} forgotten={it.forgotten} onForget={(name) => onForget(it.id, name)} />;
-    case "receipt":
-      return <ReceiptSlot r={it.r} />;
     case "worked":
       return <WorkedLine ms={it.ms} startedAt={it.startedAt} />;
     case "extension":

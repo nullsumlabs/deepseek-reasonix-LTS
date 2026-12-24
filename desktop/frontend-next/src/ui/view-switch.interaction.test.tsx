@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "./testkit";
 import { App } from "./App";
@@ -53,7 +53,10 @@ describe("the window bar's view switch", () => {
   it("names its buttons by label and shortcut, not by icon alone", async () => {
     render(<App hub={readyHub()} />);
     const button = await screen.findByRole("button", { name: "工作台" });
-    expect(button.getAttribute("title")).toMatch(/工作台\s+(Ctrl 3|⌘3)/);
+    fireEvent.focus(button);
+    const tip = document.querySelector(".icon-tooltip");
+    expect(tip?.textContent).toContain("工作台");
+    expect(tip?.querySelector("kbd")?.textContent).toMatch(/Ctrl 3|⌘3/);
     expect(button.getAttribute("aria-keyshortcuts")).toBeTruthy();
   });
 });
@@ -66,6 +69,9 @@ describe("ViewSwitch on its own", () => {
     expect(screen.queryByRole("button", { name: "运行分析" })).toBeNull();
     rerender(<ViewSwitch view="flow" rows={3} surfaces={2} onView={onView} />);
     expect(screen.getByRole("button", { name: "工作台" }).textContent).toBe("2");
+    // The analysis entry reads as words, not only an icon: a control that exists
+    // solely as a picture is one people scroll past.
+    expect(screen.getByRole("button", { name: "运行分析" }).textContent).toBe("运行分析");
     await user.click(screen.getByRole("button", { name: "运行分析" }));
     expect(onView).toHaveBeenLastCalledWith("analysis");
     rerender(<ViewSwitch view="analysis" rows={3} surfaces={2} onView={onView} />);

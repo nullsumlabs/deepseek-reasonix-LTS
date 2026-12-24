@@ -28,6 +28,7 @@ The user's message below may start with UI labels or injected directives — ign
 // each to its own code; the background filler only needs "no title".
 var (
 	errTitleNoText  = errors.New("the title model answered with no text")
+	errTitleThought = errors.New("the title model used its output budget thinking and gave no title")
 	errTitleTimeout = errors.New("the title model did not answer in time")
 )
 
@@ -62,13 +63,35 @@ func (s *Server) requestTitle(ctx context.Context, firstMsg string, model titleP
 	return title
 }
 
+// A title is a handful of words, so the first request asks for very little. A
+// model that ignores the request to think less spends all of it on reasoning
+// and returns nothing; that is the one failure whose cause the host can name and
+// repair, by asking once more with room for the thought and the title.
+const (
+	titleMaxTokens         = 60
+	titleThinkingMaxTokens = 1024
+)
+
 func (s *Server) tryRequestTitle(ctx context.Context, firstMsg string, model titleProviderState) (string, error) {
+	title, err := s.requestTitleWithin(ctx, firstMsg, model, titleMaxTokens)
+	if errors.Is(err, errTitleThought) {
+		return s.requestTitleWithin(ctx, firstMsg, model, titleThinkingMaxTokens)
+	}
+	return title, err
+}
+
+func (s *Server) requestTitleWithin(ctx context.Context, firstMsg string, model titleProviderState, maxTokens int) (string, error) {
 	ctx = provider.WithRequestAttemptCounter(ctx)
 	var usage *provider.Usage
 	defer func() {
 		usage = provider.UsageWithRequestAttemptCount(ctx, usage)
 		if usage != nil && !nilutil.IsNil(model.sink) {
-			model.sink.Emit(event.Event{Kind: event.Usage, ModelRef: model.ref, Usage: usage, Pricing: model.price, UsageSource: event.UsageSourceTitle})
+			e := event.Event{Kind: event.Usage, ModelRef: model.ref, Usage: usage, Pricing: model.price, UsageSource: event.UsageSourceTitle}
+			// The recorder writes money only for a non-nil quote, and no
+			// CostQuoteSink fronts the title's own recorder, so price the call
+			// here with the function that sink uses.
+			e.CostQuote = event.EnsureCostQuote(e, model.quote)
+			model.sink.Emit(e)
 		}
 	}()
 	ch, err := model.prov.Stream(ctx, provider.Request{
@@ -77,12 +100,13 @@ func (s *Server) tryRequestTitle(ctx context.Context, firstMsg string, model tit
 			{Role: provider.RoleUser, Content: firstMsg},
 		},
 		Temperature: provider.TemperaturePtr(0),
-		MaxTokens:   60,
+		MaxTokens:   maxTokens,
 	})
 	if err != nil {
 		return "", titleFailure(ctx, err)
 	}
 	var text strings.Builder
+	thought := false
 chunks:
 	for {
 		select {
@@ -95,6 +119,8 @@ chunks:
 			switch chunk.Type {
 			case provider.ChunkText:
 				text.WriteString(chunk.Text)
+			case provider.ChunkReasoning:
+				thought = thought || strings.TrimSpace(chunk.Text) != ""
 			case provider.ChunkUsage:
 				usage = chunk.Usage
 			case provider.ChunkError:
@@ -111,6 +137,9 @@ chunks:
 	}
 	title = strings.TrimSpace(title)
 	if title == "" {
+		if thought || (usage != nil && usage.ReasoningTokens > 0) {
+			return "", errTitleThought
+		}
 		return "", errTitleNoText
 	}
 	return title, nil

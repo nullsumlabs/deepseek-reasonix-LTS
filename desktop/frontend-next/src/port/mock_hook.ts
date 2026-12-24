@@ -1,6 +1,7 @@
 import { MockMcp } from "./mock_mcp";
 import { HttpError, type HookCatalog, type HookDryRun, type HookEntry } from "./port";
 import type { SubagentRun, SubagentTranscript } from "./subagent";
+import type { ProcessEntry } from "./process";
 
 // Hooks, and what a dry run of one reports back.
 export class MockHook extends MockMcp {
@@ -17,8 +18,8 @@ export class MockHook extends MockMcp {
     return [];
   }
 
-  async steerSubagent(_ref: string, _text: string): Promise<void> {
-    throw new HttpError(404, "no sub-agent run answers to that reference", { code: "subagent.not_found" });
+  async processes(): Promise<ProcessEntry[]> {
+    return [];
   }
 
   async subagentTranscript(_ref: string): Promise<SubagentTranscript> {

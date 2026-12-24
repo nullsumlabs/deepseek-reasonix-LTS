@@ -1,8 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { streamBudget } from "../port/streambudget";
-import { loadReceiptPref, receiptPrefOf } from "../state/receiptpref";
-import { ReceiptPrefContext } from "../state/foldpref";
-import { money } from "../i18n/format";
+import { moneyList } from "../i18n/format";
 import { pushToast } from "../state/toasts";
 import { reason } from "../i18n/kernel";
 import { noteFault } from "./fault";
@@ -12,7 +10,8 @@ import { hasPendingDecision, posture, runState } from "./decisions";
 import { createPortal } from "react-dom";
 import type { Checkpoint, ContextBreakdown, JobEntry, McpEntry, SessionStatus, WorkspaceChanges, WorkspaceGit } from "../port/port";
 import type { TrajectoryRead } from "../port/wire";
-import { chipLabel, fromHistory, initialState, quoteAmount, reduce } from "../state/session";
+import { chipLabel, initialState, quoteAmount, reduce } from "../state/session";
+import type { CurrencyAmount } from "../state/session";
 import { pairCheckpoints } from "../state/checkpoints";
 import { useReplyActions } from "./reply";
 import { useGateActions } from "./gates";
@@ -22,6 +21,7 @@ import { ReloadNotice } from "./RestoreNotice";
 import { RewindNotice } from "./RewindNotice";
 import { initialTraj, reduceTraj } from "../state/trajectory";
 import { Transcript } from "./Transcript";
+import { useHistoryPages, useHistorySearch } from "./useHistoryPages";
 import { useBackgroundDeltas } from "./deltas";
 import { PaneShown } from "./shown";
 import { Composer } from "./Composer";
@@ -38,10 +38,16 @@ import { useSubmit } from "./usesubmit";
 import { useSurfaceSlots } from "./usesurfaceslots";
 import { useSurfaceReplay } from "./surface-replay";
 import { MeterRail } from "./MeterRail";
+import { useAgentRequest } from "./useAgentRequest";
 import { PlanFold } from "./PlanFold";
+import { latestPlanGate, PlanLiveContext, type PlanLive } from "./planLive";
+import { AgentRunOpener } from "./cards/SubagentGroup";
 import { useBroughtResults } from "./useBroughtResults";
 import { RunLine } from "./RunLine";
+import { AgentCompositionPicker } from "./AgentCompositionPicker";
 import type { PaneProps, PaneReport } from "./panetypes";
+import { TerminalHostContext } from "./terminal_host";
+import { isRising } from "./firstRise";
 import { useRate, useTrail } from "./num";
 import { useCompactNow } from "./CompactNow";
 import { DOCK, Gutter } from "./Gutter";
@@ -49,16 +55,21 @@ import { Find } from "./Find";
 import { useFind } from "./usefind";
 import { RunAnalysis } from "./RunAnalysis";
 import { useBrowserTabs } from "./BrowserPanel";
+import { useWorkspaceInfo } from "./useWorkspaceInfo";
 import { useRevealAgentPages, useRevealBrowserOpen } from "./browserreveal";
 import { WorkbenchPanel } from "./WorkbenchPanel";
-import { useBrowserWide } from "./browserwide";
+import { useBrowserFull } from "./browserfull";
 import { refreshTodos } from "../state/restore";
 import { speedOf } from "./speed";
 import { RuntimeBar } from "./RuntimeBar";
 import { PeerHeldBar } from "./PeerHeldBar";
-import { PostureNote } from "./PostureNote";
+import { PostureNote, postureNote } from "./PostureNote";
+import { MemorySuggestRow } from "./MemorySuggestRow";
 import { SidePanel } from "./SidePanel";
 import { cancelJob } from "./jobcancel";
+import { JobsLiveContext } from "./JobRunView";
+import { ThoughtFolds, useThoughtFolds } from "./thoughtfold";
+import { jobName } from "./panels/JobName";
 import { ConnectNote } from "./ConnectNote";
 import { useStatusPoll } from "./useStatusPoll";
 import { useStatusRefresh } from "./useStatusRefresh";
@@ -67,13 +78,18 @@ import { LiveWork, useLiveWork } from "../state/foldpref";
 import { loadChangedFilesPref, useShowsChangedFiles } from "../state/changedfiles";
 import { loadFoldWorkPref, useFoldsTurnWork } from "../state/foldwork";
 import { ChangedFilesPill } from "./ChangedFilesPill";
+import { RootMissingBanner } from "./RootMissingBanner";
 import { useConversationFiles } from "./useConversationFiles";
+import { NewAnswerAnchor } from "./NewAnswerLine";
+import { useFrozenNewAnswerAnchor } from "./newAnswerMark";
+import { onNewAnswerMarkerChange, sessionKey, showsNewAnswerMarker, useUnreadSince } from "../state/newAnswers";
 
 export type { PaneReport };
 
 // A shared constant, not `?? []`: a fresh empty array every render reads as a
 // changed prop to the rail below it.
 const NO_JOBS: JobEntry[] = [];
+const NO_COST: CurrencyAmount[] = [];
 
 type SessionRead = { kind: "pending" } | { kind: "settled"; status: SessionStatus | null };
 
@@ -87,12 +103,13 @@ const totalsOf = (st: SessionStatus) => ({
   incompleteReason: st.sessionCostQuote?.incompleteReason,
 });
 
-function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFocus, onReport, onSessionChanged, onTurnDone, pulse, findPulse, findTogglePulse = 0, filesPulse = 0, viewRequest, sessionRef, onSettings, onFeedback, onOpenSession, needsProject, onOpenProject, onKeepHere, connect, theme, dockW, dockMax, onDockW, manualBrowser = false, onManualBrowser, alert }: PaneProps) {
+function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFocus, onReport, onSessionChanged, onTurnDone, pulse, findPulse, findTogglePulse = 0, filesPulse = 0, terminalPulse = 0, viewRequest, sessionRef, onSettings, onFeedback, onOpenSession, needsProject, onOpenProject, onKeepHere, connect, theme, dockW, dockMax, onDockW, manualBrowser = false, onManualBrowser, alert, failure }: PaneProps) {
   const [s, dispatch] = useReducer(reduce, initialState);
   const [traj, trajDispatch] = useReducer(reduceTraj, initialTraj);
   const [sessionRead, setSessionRead] = useState<SessionRead>({ kind: "pending" });
   const status = sessionRead.kind === "settled" ? sessionRead.status : null;
   const ready = sessionRead.kind === "settled";
+  const workspace = useWorkspaceInfo(port, status?.workspaceRoot || status?.cwd || rt.root, ready);
   const [tab, showView] = useShowView(rt.id, onManualBrowser);
   const [sideAsk, setSideAsk] = useState(false);
   const [worktreeTarget, setWorktreeTarget] = useState<HTMLDivElement | null>(null);
@@ -114,7 +131,10 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
   const docked = manualBrowser && tab === "flow";
   const workbench = docked || tab === "browser";
   const flow = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const running = s.running || !!status?.running; // A paired device can join after turn_started.
+  const marker = useSyncExternalStore(onNewAnswerMarkerChange, showsNewAnswerMarker, showsNewAnswerMarker);
+  const newAnswerAt = useFrozenNewAnswerAnchor(s.items, useUnreadSince(rt.sessionPath ? sessionKey(rt.host, rt.sessionPath) : undefined), running);
   const fail = useCallback((e: unknown, from?: string) => {
     const shown = reason(e);
     noteFault(e, shown);
@@ -128,12 +148,16 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
     pushToast(shown);
   }, []);
   const statusRead = useCallback(() => dispatch({ kind: "__error_clear", from: "status" } as never), []);
+  const agentRuns = useAgentRequest(port, revealBrowser);
+  const openRun = agentRuns.open;
+  const openJob = agentRuns.openJob;
   const conversationFiles = useConversationFiles(port, status?.workspaceRoot ?? rt.root, !!rt.host, visible && tab === "flow", revealBrowser, notify);
   const compact = useCompactNow(port, running || s.items.some((item) => item.t === "compaction" && !item.done), notify);
   // Elapsed is a clock reading and belongs on the tick. Throughput is not: it
   // follows the deltas themselves, and expires rather than being re-derived.
   const tps = useRate(s.outWindow, running);
   const live = useLiveWork(s.items, running);
+  const thoughtFolds = useThoughtFolds(s.items, rt.sessionPath ?? "");
   // The shape of the last minute, kept while a turn runs. A number alone says
   // how fast it is now; the line says whether it is climbing, stalling or
   // arriving in bursts, which is the question someone watching a run has.
@@ -147,6 +171,7 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
   const { pacer, shown } = useBackgroundDeltas(visible, dispatch, trajDispatch);
 
   const surfaceReplay = useSurfaceReplay(port, dispatch);
+  const { load: readHistory, paging: historyPaging } = useHistoryPages(port, dispatch);
 
   const reloadMcp = useCallback(() => {
     void port.mcp().then((c) => setMcp(c.servers)).catch(() => setMcp([]));
@@ -157,14 +182,8 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
   // is how a hole gets filled rather than rendered as a quiet turn.
   const rebuild = useCallback(() => {
     void surfaceReplay.refresh();
-    port
-      .history()
-      .then((msgs) => {
-        const restored = fromHistory(msgs);
-        dispatch({ kind: "__restore", ...restored });
-      })
-      .catch(() => {});
-  }, [port, surfaceReplay.refresh]);
+    void readHistory().catch(() => {});
+  }, [readHistory, surfaceReplay.refresh]);
 
   // /status is polled four times a second while a turn runs, and most of those
   // answers are word-for-word the previous one. Swapping in an equal object
@@ -174,18 +193,18 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
     // kernel commits a text-only round before it decides to continue the
     // turn, so only this read closes one or vouches one still runs. A
     // payload that cannot say leaves the wire's own running standing.
+    if (next.running === false) pacer.flush();
     if (next.running !== undefined) dispatch({ kind: "__running", running: next.running });
     setSessionRead((prev) => (prev.kind === "settled" && prev.status && JSON.stringify(prev.status) === JSON.stringify(next)
       ? prev : { kind: "settled", status: next }));
-  }, []);
+  }, [pacer]);
 
   const readJob = useCallback((id: string) => port.jobOutput(id), [port]);
+  const readProcesses = useCallback(() => port.processes(), [port]);
   const refreshStatus = useStatusRefresh(port, applyStatus, statusRead);
 
   const [wallet, refreshWallet] = useWallet(port, accountOf(status?.modelRef));
   const hideAmounts = useHidesAmounts();
-
-  useEffect(() => { void loadReceiptPref(port, !rt.host); }, [port, rt.host]);
 
   const revalue = useCallback(() => {
     port.status().then((st) => { applyStatus(st); dispatch(totalsOf(st) as never); }).catch(() => {});
@@ -253,11 +272,7 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
     // to the network — the provider's wallet endpoint rides it — and pairing the
     // two made the conversation wait on a round trip that has nothing to do with
     // it. Whichever lands first shows what it knows.
-    port.history().then((msgs) => {
-      if (!alive) return;
-      const restored = fromHistory(msgs);
-      dispatch({ kind: "__restore", ...restored });
-    });
+    void readHistory(() => alive).catch(() => {});
     port.status().then((st) => {
       if (!alive) return;
       applyStatus(st);
@@ -268,7 +283,7 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
     return () => {
       alive = false;
     };
-  }, [port, applyStatus]);
+  }, [port, applyStatus, readHistory, replayTrajectory]);
 
   useEffect(() => {
     if (!running) {
@@ -294,11 +309,7 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
     port.checkpoints().then((cps) => { if (current()) setCheckpoints(cps); }).catch(() => { if (current()) setCheckpoints([]); });
     // Two reads, the same way the first mount takes them: the record does not
     // wait behind the numbers over it.
-    const history = port.history().then((msgs) => {
-      if (!current()) return;
-      const r = fromHistory(msgs);
-      dispatch({ kind: "__restore", ...r });
-    });
+    const history = readHistory(current);
     port.status().then((st) => {
       if (!current()) return;
       applyStatus(st);
@@ -308,7 +319,7 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
     refreshWallet();
     onSessionChanged();
     return history;
-  }, [port, applyStatus, statusRead, refreshWallet, onSessionChanged, replayTrajectory, fail, surfaceReplay.refresh]);
+  }, [port, applyStatus, statusRead, refreshWallet, onSessionChanged, replayTrajectory, fail, surfaceReplay.refresh, readHistory]);
 
   // Both of these read only the user and tool cards, so they key off the
   // revision rather than the items array: a streamed answer leaves every card
@@ -319,7 +330,12 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
   const paired = useMemo(() => pairCheckpoints(s.items, checkpoints), [s.revision, checkpoints]);
   const rail = useMemo(() => railOf(s.items, s.executions, s.subagentPhase), [s.revision, s.executions, s.subagentPhase]);
 
-  const jobs = status?.jobs ?? NO_JOBS;
+  const [clearedJobs, setClearedJobs] = useState<ReadonlySet<string>>(() => new Set());
+  const jobs = useMemo(() => {
+    const all = [...(status?.jobs ?? NO_JOBS), ...(status?.endedJobs ?? NO_JOBS)];
+    return clearedJobs.size ? all.filter((j) => !clearedJobs.has(j.id)) : all.length ? all : NO_JOBS;
+  }, [status?.jobs, status?.endedJobs, clearedJobs]);
+  const jobsLive = useMemo(() => ({ jobs, cancel: (id: string) => cancelJob(port, id, notify, refreshStatus).then(() => {}), open: (job: JobEntry) => openJob({ id: job.id, name: jobName(job) }) }), [jobs, port, notify, refreshStatus, openJob]);
   const counts = useMemo(() => {
     let steps = 0;
     let wrote = 0;
@@ -345,14 +361,19 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
     setRevealChanges((n) => n + 1);
     showView("browser");
   }, [showView]);
+  const [revealFiles, setRevealFiles] = useState(0);
   const [toggleFiles, setToggleFiles] = useState(0);
   // The workbench knows whether its explorer is the open one, so a press on
   // Files is handed to it to decide; a column that is not showing is opened.
   const pressFiles = useCallback(() => {
     if (visible && workbench) setToggleFiles((n) => n + 1);
-    else openChanges();
-  }, [visible, workbench, openChanges]);
+    else {
+      setRevealFiles((n) => n + 1);
+      showView("browser");
+    }
+  }, [visible, workbench, showView]);
   useOnBump(filesPulse, pressFiles);
+  useOnBump(terminalPulse, () => showView("browser"));
   useOnBump(sessionRef?.n ?? 0, () => sessionRef && setInserted((was) => ({ n: was.n + 1, text: "", session: { id: sessionRef.id, title: sessionRef.title } })));
   useOnBump(viewRequest?.n ?? 0, () => {
     if (viewRequest && (viewRequest.to !== "analysis" || traj.rows.length > 0)) showView(viewRequest.to);
@@ -399,7 +420,13 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
   const submit = useSubmit({ port, running, dispatch, trajDispatch, refreshStatus, fail });
 
   const [inserted, setInserted] = useState<{ n: number; text: string; session?: { id: string; title: string } }>({ n: 0, text: "" });
-  const { queue, restored, onRestoreText, onQueueEdit, onQueueMove, onQueueRetry, onQueueRefresh, onQueuePause, onQueueRead, onQueueSendNow, onQueueCancel } = useQueueActions({
+  // Guidance said from this window stands in the transcript as its own bubble
+  // until the turn reads it, so the strip leaves it out.
+  const steerShown = useMemo(
+    () => new Set(s.items.flatMap((i) => (i.t === "user" && i.pending && i.queued === "steer" && i.itemId ? [i.itemId] : []))),
+    [s.items],
+  );
+  const { queue, restored, onRestoreText, onQueueRetry, onQueuePause, onQueueToSteer, onQueueSendNow, onQueueCancel } = useQueueActions({
     port,
     dispatch,
     fail,
@@ -418,12 +445,24 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
     onRevise: () => setAskFocus((n) => n + 1),
   });
 
-  const receiptPref = receiptPrefOf(port);
-  const find = useFind(s.items, findPulse, active, useCallback(() => showView("flow"), [showView]), receiptPref, findTogglePulse);
+  const find = useFind(s.items, findPulse, active, useCallback(() => showView("flow"), [showView]), findTogglePulse);
+  useHistorySearch(historyPaging, find.open, find.query);
 
   const onRunDetail = useCallback(() => showView("analysis"), [showView]);
-  const { quote, reply, onResend } = useReplyActions({ port, items: s.items, checkpoints, running, model: status?.label, submit, reloadSession, onSettings, onRunDetail, onError: fail, branchName: `${title} · ${t("分支")}`, onBranched: onOpenSession });
-  const fileReply = useMemo(() => ({ ...reply, files: conversationFiles.refs }), [reply, conversationFiles.refs]);
+  const previewScope = JSON.stringify([rt.id, rt.root, status?.sessionPath ?? rt.sessionPath]);
+  const [previewFile, setPreviewFile] = useState<{ port: typeof port; scope: string; path?: string }>();
+  const onActiveFile = useCallback((path: string | undefined) => {
+    setPreviewFile((old) => old?.port === port && old.scope === previewScope && old.path === path
+      ? old : { port, scope: previewScope, path });
+  }, [port, previewScope]);
+  const activeFile = visible && workbench && previewFile?.port === port && previewFile.scope === previewScope ? previewFile.path : undefined;
+  const { quote, reply, onResend } = useReplyActions({ port, items: s.items, checkpoints, running, model: status?.label, submit: (line) => submit(line).then((r) => r === true), reloadSession, onSettings, onRunDetail, onError: fail, branchName: `${title} · ${t("common.branch")}`, onBranched: onOpenSession });
+  const fileReply = useMemo(() => ({
+    ...reply, files: conversationFiles.refs, activeFile,
+    onAddFile: (reference: string) => setInserted((was) => ({ n: was.n + 1, text: reference })),
+    openDeliveredFile: !rt.host && port.opensFiles() ? (path: string) => port.openDocument(path) : undefined,
+    revealDeliveredFile: !rt.host && port.revealsFiles() ? (path: string) => port.revealInFileManager(path) : undefined,
+  }), [reply, conversationFiles.refs, rt.host, port, activeFile]);
 
   // Where the bottom is moves as blocks mount under it, so this only asks the
   // transcript to follow again and lets it scroll itself into place.
@@ -433,22 +472,33 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
   // Chinese literals that the reducer had written — a translation key deciding
   // whether the run reads as moving.
   const blocked = hasPendingDecision(status);
-  const browserSize = useBrowserWide(docked, active && visible, blocked);
+  const planGate = useMemo(() => latestPlanGate(s.items), [s.items]);
+  const [planSeen, setPlanSeen] = useState(false);
+  const [landAt, setLandAt] = useState<{ item: string; n: number } | { call: string; n: number } | null>(null);
+  const planLive = useMemo<PlanLive>(() => ({ plan: s.plan, running, blocked, latest: planGate?.id, onSeen: setPlanSeen }), [s.plan, running, blocked, planGate?.id]);
+  const planStarted = planGate?.verdict === "start" ? planGate.id : undefined;
+  const browserSize = useBrowserFull(docked, active && visible, blocked);
   const run = runState({ blocked, running, hasItems: s.items.length > 0, terminal: s.terminal });
-  const cost = s.metrics.coverage === "none" ? "" : money(s.metrics.cost, s.metrics.currency);
+  const cost = s.metrics.coverage === "none" ? NO_COST : s.metrics.cost;
   const contextPercent = ctx && ctx.window > 0 ? Math.min(100, Math.round((ctx.used / ctx.window) * 100)) : null;
   const walletDisplay = wallet.kind === "read" ? wallet.reading.display : "";
+
+  // A pane out of sight that is asking whether to trust its folder is waiting on
+  // the person, though the kernel counts no decision for it; the one in front
+  // shows the card itself.
+  const trustWaiting = !active && postureNote(status) === "trust";
 
   // The chrome reads the focused pane. Reporting from an effect keeps it out of
   // render, where it would set state on the parent mid-paint.
   useEffect(() => {
     onReport(rt.id, {
       status,
+      workspace,
       title,
       steer: waiting(queue).filter((it) => it.intent === "steer").length,
-      run,
-      live: running || blocked,
-      cost,
+      run: trustWaiting && run === "idle" ? "halt" : run,
+      live: running || blocked || trustWaiting,
+      cost: moneyList(cost),
       contextPercent,
       context: ctx,
       mcp,
@@ -458,13 +508,14 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
       rows: traj.rows.length,
       surfaces,
     });
-  }, [rt.id, onReport, status, title, queue, run, running, blocked, cost, contextPercent, ctx, mcp, walletDisplay, s.interactions, docked, tab, traj.rows.length, surfaces]);
+  }, [rt.id, onReport, status, workspace, title, queue, run, running, blocked, trustWaiting, cost, contextPercent, ctx, mcp, walletDisplay, s.interactions, docked, tab, traj.rows.length, surfaces]);
 
   return (
     <section
       className="pane"
       data-browser-size={browserSize.size}
       data-run={run}
+      data-plan={tab === "flow" && (s.plan.length > 0 || status?.goal) ? "" : undefined}
       data-off={visible ? undefined : ""}
       aria-hidden={visible ? undefined : true}
       data-active={active ? "" : undefined}
@@ -472,23 +523,26 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
       onMouseDownCapture={active ? undefined : onFocus}
       onFocusCapture={active ? undefined : onFocus}
     >
-      <Find find={find} />
+      <Find find={find} pending={historyPaging.hasMore || historyPaging.busy || historyPaging.failed} failed={historyPaging.failed} />
 
-      <div className="pbody rewind-notice-host" data-dock={tab === "flow" ? "" : undefined} data-full={tab === "browser" ? "" : undefined}>
+      <div className="pbody rewind-notice-host" ref={body} data-dock={tab === "flow" ? "" : undefined} data-full={tab === "browser" ? "" : undefined}>
       <RewindNotice key={JSON.stringify([rt.id, rt.root, status?.sessionPath ?? rt.sessionPath])} readUndo={onReadUndo} onUndo={onUndoAvailable} busy={!!restoreNotice?.working || !!reloadFailure?.working} refreshKey={checkpoints} moved={s.rewindMoved} running={running} shown={visible && tab === "flow" && !rt.readOnly} />
       <div className="pviews">
       <div className="worktree-stage-host" ref={setWorktreeTarget} hidden={tab !== "flow" || !worktreePhase}/>
 
-      <ReceiptPrefContext.Provider value={receiptPref}>
       <PaneShown.Provider value={shown}>
       <LiveWork.Provider value={live}>
-      <Transcript port={port}
+      <NewAnswerAnchor.Provider value={marker ? newAnswerAt : null}>
+      <PlanLiveContext.Provider value={planLive}><AgentRunOpener.Provider value={openRun}><JobsLiveContext.Provider value={jobsLive}><ThoughtFolds.Provider value={thoughtFolds}>
+      <Transcript port={port} historyPaging={historyPaging}
+        scope={rt.sessionPath}
         onSettings={onSettings}
         brought={brought}
         foldWork={foldWork}
         turnRunning={running}
         reply={fileReply}
         onResend={onResend}
+        onWithdraw={onQueueCancel}
         items={s.items}
         entering={s.entranceOwed}
         onEntered={(ids) => dispatch({ kind: "__entered", ids } as never)}
@@ -497,7 +551,7 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
         waiting={s.waiting}
         scroll={flow}
         hidden={tab !== "flow" || !!worktreePhase}
-        focus={null}
+        focus={landAt}
         find={find.at}
         query={find.query}
         onApprove={onApprove}
@@ -515,10 +569,12 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
         needsProject={needsProject}
         onOpenProject={onOpenProject}
         onKeepHere={onKeepHere}
+        onSuggest={(text) => setInserted((was) => ({ n: was.n + 1, text }))}
       />
+      </ThoughtFolds.Provider></JobsLiveContext.Provider></AgentRunOpener.Provider></PlanLiveContext.Provider>
+      </NewAnswerAnchor.Provider>
       </LiveWork.Provider>
       </PaneShown.Provider>
-      </ReceiptPrefContext.Provider>
       {conversationFiles.menuView}
 
       <div className="scroll" data-pane="analysis" hidden={tab !== "analysis"}>
@@ -527,6 +583,7 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
             rows={traj.rows}
             availability={traj.availability}
             onSave={(name, content) => port.saveText(name, content)}
+            onBack={() => showView("flow")}
           />
         )}
       </div>
@@ -535,60 +592,61 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
       {/* The workbench keeps pages and open files mounted across view changes;
           the divider remains reachable when the split column is closed. */}
       {tab === "flow" && browserSize.size === "split" && (
-        <Gutter edge="r" span={DOCK} width={dockW} max={dockMax} label={t("调整浏览器宽度")} open={docked}
+        <Gutter edge="r" span={DOCK} width={dockW} max={dockMax} label={t("app.resize_the_browser")} open={docked}
           onWidth={onDockW} onOpen={(on) => onManualBrowser?.(on)} />
       )}
       <div className="scroll" data-pane="browser" hidden={tab === "analysis"} inert={!workbench}>
+          <JobsLiveContext.Provider value={jobsLive}>
+          <TerminalHostContext.Provider value={rt.host ?? ""}>
           <WorkbenchPanel
             port={port}
             hub={hub}
             fileRequest={conversationFiles.request}
+            agentRequest={agentRuns.request}
             tabs={pages}
-            wideMode={docked ? { wide: browserSize.size === "wide", onToggle: browserSize.toggle } : undefined}
             fullMode={docked ? { full: browserSize.size === "full", onToggle: browserSize.toggleFull } : undefined}
             manual={manualBrowser}
             shown={visible && workbench}
             onSurfaces={setSurfaces}
+            onActiveFile={onActiveFile}
             scheme={theme === "light" ? "light" : "dark"}
-            changes={tree?.changes ?? []} onTreeChanged={refreshTree} revealChanges={revealChanges} toggleFiles={toggleFiles}
+            changes={tree?.changes ?? []} onTreeChanged={refreshTree} revealChanges={revealChanges} revealFiles={revealFiles} toggleFiles={toggleFiles} terminalRequest={terminalPulse}
             running={running}
             wrote={counts.wrote}
             remote={!!rt.host}
             workspaceRoot={status?.workspaceRoot ?? rt.root}
             onCloseManual={() => onManualBrowser?.(false)}
+            onDismiss={() => showView("flow")}
             onExternal={(url) => void port.openExternal(url).catch(notify)}
             onAddToChat={(reference) => setInserted((was) => ({ n: was.n + 1, text: reference }))}
             onQuoteSelection={reply.onQuoteFile}
+            onSettings={onSettings}
+            onShowCall={(call) => setLandAt((was) => ({ call, n: (was?.n ?? 0) + 1 }))}
           />
+          </TerminalHostContext.Provider>
+          </JobsLiveContext.Provider>
       </div>
 
       {/* Keep the composer mounted so a half-written prompt survives a visit to
           analysis; hidden removes it from layout without throwing its state
           away. */}
-      <div className="compose" hidden={tab !== "flow"}>
+      <div className="compose" hidden={tab !== "flow"} data-rise={isRising() ? "" : undefined}>
         <span className="glowring" aria-hidden="true">
           <i />
         </span>
         {/* Everything stacked above the input box shares one ceiling, so no
             child of this region may grow without bound. */}
-        <PlanFold plan={s.plan} goal={status?.goal} goalStatus={status?.goalStatus} goalRuntime={status?.goalRuntime} shown={tab === "flow"} paused={blocked} />
-        {tab === "flow" && <RunLine label={worktreePhase ? t(["failed", "cleanup_failed"].includes(worktreePhase) ? "创建失败" : worktreePhase === "cancelled" ? "创建已取消" : "准备工作目录") : chipLabel(s, running)} running={running} blocked={blocked} since={s.running ? s.runSince : undefined} sent={sent} received={received} estimated={s.outLive > 0} />}
+        <PlanFold plan={s.plan} goal={status?.goal} goalStatus={status?.goalStatus} goalRuntime={status?.goalRuntime} shown={tab === "flow"} running={running} paused={blocked}
+          cardInView={!!planStarted && planSeen} onJump={planStarted ? () => setLandAt((was) => ({ item: planStarted, n: (was?.n ?? 0) + 1 })) : undefined}
+          onGoal={(command) => void port.submit(`/goal ${command}`).then(refreshStatus, notify)} />
+        {tab === "flow" && <RunLine label={worktreePhase ? t(["failed", "cleanup_failed"].includes(worktreePhase) ? "app.creation_failed" : worktreePhase === "cancelled" ? "app.creation_cancelled" : "app.preparing_workspace") : chipLabel(s, running)} running={running} blocked={blocked} since={s.running ? s.runSince : undefined} sent={sent} received={received} estimated={s.outLive > 0}>
+          <AgentCompositionPicker port={port} binding={status?.agentComposition} locked={status?.agentCompositionLocked} running={running} onChanged={refreshStatus} onSettings={() => onSettings("persona")} onError={notify} />
+        </RunLine>}
         <div className="composeaux">
-          <Queue
-            queue={queue}
-            running={running}
-            onRead={onQueueRead}
-            onSendNow={onQueueSendNow}
-            onEdit={onQueueEdit}
-            onMove={onQueueMove}
-            onCancel={onQueueCancel}
-            onRetry={onQueueRetry}
-            onRefresh={onQueueRefresh}
-            onPause={onQueuePause}
-          />
           <PeerHeldBar port={port} project={rt.host ? undefined : { path: rt.root, name: rt.name }} />
           {connect && <ConnectNote offer={connect} />}
-          <PostureNote port={port} status={status} onChanged={refreshStatus} />
+          {!connect && <PostureNote port={port} status={status} onChanged={refreshStatus} />}
+          {!connect && !rt.readOnly && <MemorySuggestRow port={port} running={running} onError={notify} />}
         {/* Views the user (or the extension) put next to the composer. They sit
             above it rather than inside it: the input box is the one thing an
             extension must never be able to crowd out. */}
@@ -607,24 +665,30 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
           )}
         </div>
         {alert && <div className="cmpalert">{alert}</div>}
+        <RootMissingBanner items={s.items} onPick={onOpenProject} />
         {pill && <ChangedFilesPill changes={tree?.changes ?? []} onOpen={openChanges} />}
-        <Composer worktreeTarget={worktreeTarget} onWorktreePhase={setWorktreePhase} port={port} fresh={ready && !rt.host && s.items.length === 0} status={status} running={running} quote={quote} restore={restored} inject={inserted} focus={askFocus} onSubmit={submit} onChanged={refreshStatus} onError={notify} onSettings={onSettings} side={sideAsk} onSide={() => setSideAsk((on) => !on)} sidePanel={sideAsk ? <SidePanel port={port} onClose={() => setSideAsk(false)} /> : null} changeCount={changeCount} countElsewhere={pill} git={git} onTreeChanged={refreshTree} pulse={pulse} draftKey={draftKey(rt.host ?? "", rt.root, rt.sessionPath || status?.sessionPath || "")} />
+        <Composer queueStrip={<Queue queue={queue} running={running} shown={steerShown} onSendNow={onQueueSendNow} onToSteer={onQueueToSteer} onCancel={onQueueCancel} onRetry={onQueueRetry} onPause={onQueuePause} />} queued={waiting(queue).length > 0} worktreeTarget={worktreeTarget} onWorktreePhase={setWorktreePhase} port={port} workspace={workspace} fresh={ready && !historyPaging.hasMore && !historyPaging.busy && !historyPaging.failed && !rt.host && s.items.length === 0} status={status} running={running} quote={quote} restore={restored} inject={inserted} focus={askFocus} onSubmit={submit} onChanged={refreshStatus} onError={notify} onSettings={onSettings} side={sideAsk} onSide={() => setSideAsk((on) => !on)} sidePanel={sideAsk ? <SidePanel port={port} onClose={() => setSideAsk(false)} onQuote={(text) => setInserted((was) => ({ n: was.n + 1, text }))} /> : null} changeCount={changeCount} countElsewhere={pill} git={git} onTreeChanged={refreshTree} pulse={pulse} draftKey={draftKey(rt.host ?? "", rt.root, rt.sessionPath || status?.sessionPath || "")} />
         <MeterRail
-          tps={tps} trail={trail} running={running} speed={speed} metrics={s.metrics} ctx={ctx} mcp={mcp} compact={compact} cost={cost}
+          tps={tps} trail={trail} running={running} speed={speed} metrics={s.metrics} ctx={ctx} mcp={mcp} compact={compact} cost={cost} turnCost={s.metrics.coverage === "none" ? NO_COST : s.metrics.turn}
           wallet={wallet} hideAmounts={hideAmounts} tasks={rail.tasks} jobs={jobs} onSettings={onSettings}
           onCancelJob={(id) => cancelJob(port, id, notify, refreshStatus).then(() => {})}
           onReadJob={readJob}
-          usage={status?.sessionUsage} quote={status?.sessionCostQuote}
+          onReadProcesses={readProcesses}
+          onOpenRun={openRun} onStopCall={(id) => void port.stopToolCall(id).catch(notify)}
+          onClearJobs={(ids) => setClearedJobs((was) => new Set([...was, ...ids]))}
+          onOpenJob={jobsLive.open}
+          usage={status?.sessionUsage} quote={status?.sessionCostQuote} tariff={status?.tariff} onTariffFlip={refreshStatus}
         />
         {reloadFailure && <ReloadNotice failure={reloadFailure} onReload={onReloadSession} />}
         {/* Below the box, under a ceiling of their own. Both arrive unbidden and
             both are dismissed one at a time, so nothing else bounds how many can
             be on screen at once. */}
         <div className="composenotes">
+          {failure}
           {s.error && (
             <ErrorBar text={s.error} onDismiss={() => dispatch({ kind: "__error", text: "" } as never)} onReport={onFeedback} />
           )}
-          <RuntimeBar notices={s.runtime} onSettings={onSettings} onSeen={(id) => dispatch({ kind: "__runtime_seen", id } as never)} watch={s} onStall={(a) => a === "stop" ? void port.cancel().catch(fail) : a === "continue" ? void submit(t("继续")) : dispatch({ kind: a === "mute" ? "__stall_mute" : "__stall_dismiss" } as never)} />
+          <RuntimeBar notices={s.runtime} onSettings={onSettings} onSeen={(id) => dispatch({ kind: "__runtime_seen", id } as never)} watch={s} onStall={(a) => a === "stop" ? void port.cancel().catch(fail) : a === "continue" ? void submit(t("common.continue")) : dispatch({ kind: a === "mute" ? "__stall_mute" : "__stall_dismiss" } as never)} />
         </div>
       </div>
 
@@ -638,7 +702,7 @@ function PaneView({ port, hub, rt, title, active, visible, sideHost, side, onFoc
             tasks={rail.tasks}
             changes={rail.changes}
             stats={rail.stats}
-            jobs={status?.jobs ?? NO_JOBS}
+            jobs={jobs}
             mcp={mcp}
             rate={tps}
             done={!running}

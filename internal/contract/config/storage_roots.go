@@ -71,7 +71,7 @@ func storageRootTable() []storageRoot {
 			{id: RootCache, env: "REASONIX_CACHE_HOME", relocatable: true, fallback: Roots.defaultCacheDir},
 			{id: RootWorktrees, env: "", relocatable: true, fallback: Roots.defaultWorktreeDir},
 			{id: RootLocks, env: "", relocatable: false, fallback: Roots.defaultLocksDir,
-				owns: []string{"workspace-leases", "repair-mutation-locks"}},
+				owns: []string{"workspace-leases", "repair-mutation-locks", "memory-store-locks"}},
 		}
 	})
 	return rootsTable
@@ -174,6 +174,7 @@ func RootIDs() []RootID {
 var StateRootEntries = []string{
 	"sessions", "archive", "stats", "projects", "appearance", "themes", "repair",
 	"serve-workspaces.json", "memory", "schedules", "peers", "trusted", "machine-id.key", "mcp-global-migration-v1", "commands", "rules",
+	"agent-presets", "sandbox", "workspaces",
 	"REASONIX.md", "AGENTS.md", "CLAUDE.md", "REASONIX.local.md", "AGENTS.local.md", "CLAUDE.local.md",
 }
 

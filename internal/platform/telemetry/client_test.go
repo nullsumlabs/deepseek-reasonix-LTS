@@ -25,6 +25,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func TestMain(m *testing.M) {
 	endpoint = "http://127.0.0.1:0/v1"
+	Retired = false
 	os.Exit(m.Run())
 }
 
@@ -398,7 +399,6 @@ func TestEverySignalTheSinkRecordsSurvivesTheUploadAllowList(t *testing.T) {
 	sink.Emit(event.Event{Kind: event.ToolResult, Tool: event.Tool{Err: "permission denied"}})
 	sink.Emit(event.Event{Kind: event.Notice, Code: event.NoticeCodeEmptyFinal})
 	sink.Emit(event.Event{Kind: event.CompactionStarted, Compaction: event.Compaction{Trigger: "auto"}})
-	event.RecordProtocolRecovery(sink, event.ProtocolRecoveryAudit{Kind: event.ProtocolRecoveryMissingReasoningRetryReplaced})
 	sink.Emit(event.Event{Kind: event.TurnDone})
 	reporter.RecordRecovery(hostaudit.RecoveryMetrics{FailureEvents: 1, ReviewLatencyMsSum: 400, ReviewLatencyCount: 1})
 

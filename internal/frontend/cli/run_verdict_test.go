@@ -44,36 +44,12 @@ func runCLIJSONResult(t *testing.T, argv ...string) (int, map[string]any, string
 	return code, result, stderr
 }
 
-// The model finished after writing without running a check. Decision 3 of the
-// 1.x migration: that is a verdict in the result, exit 0; only
-// --fail-on-unverified turns it into the dedicated status 3.
-func TestRunUnverifiedFinishExitsZeroUnlessAsked(t *testing.T) {
-	runWriteFileFixture(t)
-	code, result, stderr := runCLIJSONResult(t, "run", "-y", "--output-format", "json", "write it")
-	if code != 0 || result["is_error"] != false || result["subtype"] != "success" {
-		t.Fatalf("unverified finish exited %d with %v, want 0 and a successful result\nstderr:\n%s", code, result, stderr)
-	}
-	readiness, ok := result["readiness"].(map[string]any)
-	if !ok || readiness["attempts"] == nil {
-		t.Fatalf("result lacks the unmet readiness verdict: %v", result)
-	}
-	if result["num_turns"] != float64(1) {
-		t.Fatalf("num_turns = %v, want 1", result["num_turns"])
-	}
-
-	runWriteFileFixture(t)
-	code, result, _ = runCLIJSONResult(t, "run", "-y", "--fail-on-unverified", "--output-format", "json", "write it")
-	if code != runExitUnverified || result["readiness"] == nil {
-		t.Fatalf("--fail-on-unverified exited %d with %v, want %d and the same verdict", code, result, runExitUnverified)
-	}
-}
-
 func TestRunProseOnlyFinishHasNoReadinessDebt(t *testing.T) {
 	dir := runToolCallFixture(t, "write_file", `{"path":"notes.md","content":"A neutral note."}`)
 	if err := os.Remove(filepath.Join(dir, "note.txt")); err != nil {
 		t.Fatal(err)
 	}
-	code, result, stderr := runCLIJSONResult(t, "run", "-y", "--fail-on-unverified", "--output-format", "json", "write a note")
+	code, result, stderr := runCLIJSONResult(t, "run", "-y", "--output-format", "json", "write a note")
 	if code != 0 || result["is_error"] != false || result["readiness"] != nil {
 		t.Fatalf("prose finish exited %d with %v; stderr: %s", code, result, stderr)
 	}
@@ -85,7 +61,7 @@ func TestRunReportsPermissionDenials(t *testing.T) {
 	runWriteFileFixture(t)
 	code, result, stderr := runCLIJSONResult(t, "run", "--output-format", "json", "write it")
 	wantExit := 0
-	if sandbox.Available() {
+	if sandbox.ConfinesByDefault() {
 		wantExit = runExitUntrustedFolder
 	}
 	if code != wantExit {
@@ -97,7 +73,7 @@ func TestRunReportsPermissionDenials(t *testing.T) {
 	}
 	denial := denials[0].(map[string]any)
 	wantCode := permission.RefusalUnattended
-	if sandbox.Available() {
+	if sandbox.ConfinesByDefault() {
 		wantCode = permission.RefusalUntrustedFolder
 	}
 	if denial["tool_name"] != "write_file" || denial["tool_use_id"] != "call_1" || denial["code"] != wantCode {

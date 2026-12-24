@@ -41,8 +41,9 @@ it.each(["completed", "pending"])("keeps the %s machine theme inventory when the
   render(<App hub={hub} />);
   await screen.findByRole("combobox", { name: "任务输入" });
   await waitFor(() => expect(sessionStorage.getItem("rx-active-pane")).toBe(remote.id));
-  await userEvent.click(screen.getByRole("button", { name: "沙盒" }));
+  await userEvent.click(document.querySelector<HTMLElement>('[data-action="chrome.settings"]')!);
   await userEvent.click(await screen.findByRole("tab", { name: /外观/ }));
+  await userEvent.click(await waitFor(() => document.querySelector<HTMLButtonElement>('[data-action="settings.page-index"][data-target="scheme"]')!));
   const sheet = document.querySelector(".prefs")!;
   if (state === "completed") await act(async () => finishLocal(packs));
   await userEvent.keyboard("{Control>}k{/Control}");

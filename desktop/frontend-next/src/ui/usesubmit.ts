@@ -2,6 +2,13 @@ import { useCallback, type Dispatch } from "react";
 import { HttpError, type AgentPort, type ChipCall } from "../port/port";
 import { localId } from "../state/session";
 import type { reduceTraj } from "../state/trajectory";
+import { useRunningMessageIntent } from "../state/prefs";
+
+/** What came of one line: sent, taken back, or refused because this
+ *  connection cannot run a `!` command at all. The third is a different thing to
+ *  do next from the second, and is the only one where what was typed is not a
+ *  message to edit but a command to replace. */
+export type Submitted = boolean | "shell_unavailable";
 
 type TrajAction = Parameters<typeof reduceTraj>[1];
 type Dispatcher = Dispatch<never>;
@@ -18,6 +25,7 @@ export function useSubmit({ port, running, dispatch, trajDispatch, refreshStatus
   refreshStatus: () => void;
   fail: (e: unknown) => void;
 }) {
+  const runningIntent = useRunningMessageIntent();
   // The kernel refuses a submit it cannot start with a code, not a sentence:
   // the words are fine, the timing is not. Queueing them is what that code
   // asks for.
@@ -37,17 +45,16 @@ export function useSubmit({ port, running, dispatch, trajDispatch, refreshStatus
   );
 
   return useCallback(
-    async (text: string, chips?: ChipCall) => {
-      const steering = running;
+    async (text: string, chips?: ChipCall): Promise<Submitted> => {
+      const queuedWhileRunning = running;
       const id = localId();
-      dispatch({ kind: "__user", text, pending: steering, id } as never);
+      dispatch({ kind: "__user", text, pending: queuedWhileRunning, id } as never);
       trajDispatch({ kind: "__user", text });
       try {
-        if (steering) {
-          // The row is already on screen; the receipt is what gives it a name
-          // to be taken back by while it waits at the tool boundary.
-          const queued = chips ? await port.queueFollowup(text, chips) : await port.steer(text);
-          if (queued?.itemId) dispatch({ kind: "__queued", id, itemId: queued.itemId, queued: chips || queued.paused ? "followup" : "steer", paused: queued.paused } as never);
+        if (queuedWhileRunning) {
+          const followup = !!chips || runningIntent === "followup";
+          const queued = followup ? await port.queueFollowup(text, chips) : await port.steer(text);
+          if (queued?.itemId) dispatch({ kind: "__queued", id, itemId: queued.itemId, queued: followup || queued.paused || queued.disposition === "queued_followup" ? "followup" : "steer", paused: queued.paused } as never);
         } else {
           await submitOrQueue(text, id, chips);
         }
@@ -55,9 +62,9 @@ export function useSubmit({ port, running, dispatch, trajDispatch, refreshStatus
       } catch (e) {
         dispatch({ kind: "__unsent", id } as never);
         fail(e);
-        return false;
+        return e instanceof HttpError && e.reason?.code === "shell.unavailable_over_http" ? "shell_unavailable" : false;
       }
     },
-    [port, running, dispatch, trajDispatch, submitOrQueue, fail],
+    [port, running, runningIntent, dispatch, trajDispatch, submitOrQueue, fail],
   );
 }

@@ -21,6 +21,10 @@ type jobTimes struct {
 	started  int64
 	activity int64
 	finished int64
+	// steps counts what the runner reported as done, which a job whose work
+	// never reaches its own streams has and a hung one does not. It is the
+	// other half of activity: a sub-agent writes a transcript, not job output.
+	steps int64
 }
 
 // touch records that the job's output just moved.
@@ -36,6 +40,16 @@ type jobArtifact struct {
 	file     *os.File
 	complete bool
 	err      string
+	exit     *int   // the status a command that failed exited with
+	last     string // the last line the job wrote, kept past the tail it came from
+}
+
+// noteExit keeps the exit status a failed command reported.
+func (a *jobArtifact) noteExit(err error) {
+	if ex, ok := exitOf(err); ok {
+		code := ex.Code
+		a.exit = &code
+	}
 }
 
 // noteErr keeps the first failure. A later one is usually its consequence —

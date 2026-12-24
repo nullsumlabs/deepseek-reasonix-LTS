@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"reasonix/internal/contract/provider"
+	"reasonix/internal/contract/walletformat"
 )
 
 // The in-memory stand-in for a config that lists no provider: never written
@@ -25,23 +26,26 @@ func UnconfiguredEntry() ProviderEntry {
 // token budget; the harness compacts older history as a turn's prompt approaches
 // it (see agent compaction). 0 disables compaction for the instance.
 type ProviderEntry struct {
-	Name          string            `toml:"name"`
-	DisplayName   string            `toml:"display_name"` // what the UI calls this entry; Name stays the identity refs point at
-	Kind          string            `toml:"kind"`
-	BaseURL       string            `toml:"base_url"`
-	ChatURL       string            `toml:"chat_url"`      // legacy OpenAI chat endpoint override; retained with its historical semantics
-	RequestURL    string            `toml:"request_url"`   // exact provider request URL written by current settings UI
-	Model         string            `toml:"model"`         // a single model (back-compat)
-	Models        []string          `toml:"models"`        // a vendor's model list (one base_url/key, many models)
-	ModelAliases  map[string]string `toml:"model_aliases"` // display only; keys are exact model IDs within this provider
-	ModelsURL     string            `toml:"models_url"`    // auto-fetch models from this URL on startup
-	Default       string            `toml:"default"`       // default model when Models is set (else Models[0])
-	APIKeyEnv     string            `toml:"api_key_env"`
-	PresetID      string            `toml:"preset_id"`      // curated preset provenance: UI dedupe, and the vetting a wire contract reads.
-	PresetVersion int               `toml:"preset_version"` // curated preset schema version for future migrations.
-	Headers       map[string]string `toml:"headers"`        // optional extra HTTP headers for compatible gateways; secrets should stay in api_key_env.
-	ExtraBody     map[string]any    `toml:"extra_body"`     // optional extra top-level JSON request body fields for OpenAI-compatible gateways.
-	AuthHeader    bool              `toml:"auth_header"`    // for Anthropic-compatible gateways that expect Authorization: Bearer instead of x-api-key.
+	Name         string            `toml:"name"`
+	DisplayName  string            `toml:"display_name"` // what the UI calls this entry; Name stays the identity refs point at
+	Kind         string            `toml:"kind"`
+	BaseURL      string            `toml:"base_url"`
+	ChatURL      string            `toml:"chat_url"`      // legacy OpenAI chat endpoint override; retained with its historical semantics
+	RequestURL   string            `toml:"request_url"`   // exact provider request URL written by current settings UI
+	Model        string            `toml:"model"`         // a single model (back-compat)
+	Models       []string          `toml:"models"`        // a vendor's model list (one base_url/key, many models)
+	ModelAliases map[string]string `toml:"model_aliases"` // display only; keys are exact model IDs within this provider
+	// HideModelPrefix drops the prefix every listed model shares (a router's group)
+	// from how the models are drawn; ids and refs never change.
+	HideModelPrefix bool              `toml:"hide_model_prefix"`
+	ModelsURL       string            `toml:"models_url"` // auto-fetch models from this URL on startup
+	Default         string            `toml:"default"`    // default model when Models is set (else Models[0])
+	APIKeyEnv       string            `toml:"api_key_env"`
+	PresetID        string            `toml:"preset_id"`      // curated preset provenance: UI dedupe, and the vetting a wire contract reads.
+	PresetVersion   int               `toml:"preset_version"` // curated preset schema version for future migrations.
+	Headers         map[string]string `toml:"headers"`        // optional extra HTTP headers for compatible gateways; secrets should stay in api_key_env.
+	ExtraBody       map[string]any    `toml:"extra_body"`     // optional extra top-level JSON request body fields for OpenAI-compatible gateways.
+	AuthHeader      bool              `toml:"auth_header"`    // for Anthropic-compatible gateways that expect Authorization: Bearer instead of x-api-key.
 	// ResponsesMode selects the Responses API context strategy. Empty preserves
 	// vendor detection; DeepSeek is stateless while compatible endpoints may use
 	// stateful previous_response_id continuation.
@@ -52,8 +56,12 @@ type ProviderEntry struct {
 	resolvedAPIKey    string
 	resolvedSource    CredentialSource
 	roots             Roots
-	BalanceURL        string `toml:"balance_url"` // optional; a provider-specific wallet-balance endpoint (DeepSeek: https://api.deepseek.com/user/balance). Empty = no balance readout.
-	ContextWindow     int    `toml:"context_window"`
+	// BalanceFormat names the shape of the balance_url answer (billing.Formats).
+	// Empty is what the host implies, which only a vendor's own hostname does; any
+	// other host must declare one or its wallet is not read.
+	BalanceFormat string `toml:"balance_format"`
+	BalanceURL    string `toml:"balance_url"` // optional; a provider-specific wallet-balance endpoint (DeepSeek: https://api.deepseek.com/user/balance). Empty = no balance readout.
+	ContextWindow int    `toml:"context_window"`
 	// MaxOutputTokens is a protocol-neutral total output budget for one turn.
 	// Zero means automatic (ordinary 16K, reasoning 32K, high/max 64K); 32768
 	// suits cost control and 65536 heavy reasoning. Negative omits wire limits.
@@ -176,6 +184,8 @@ func validateProvider(e ProviderEntry) error {
 		return fmt.Errorf("provider %q: model is required", e.Name)
 	case strings.TrimSpace(e.APIKeyEnv) != "" && !IsValidCredentialKey(e.APIKeyEnv):
 		return fmt.Errorf("provider %q: api_key_env %q is not a valid environment variable name", e.Name, e.APIKeyEnv)
+	case e.BalanceFormat != "" && !walletformat.Format(e.BalanceFormat).Valid():
+		return fmt.Errorf("provider %q: balance_format %q is not one of %s", e.Name, e.BalanceFormat, walletformat.List())
 	case e.IdleTimeoutSeconds != 0 && (e.IdleTimeoutSeconds < provider.MinIdleTimeoutSeconds || e.IdleTimeoutSeconds > provider.MaxIdleTimeoutSeconds):
 		return fmt.Errorf("provider %q: idle_timeout_seconds must be 0 (use the default) or between %d and %d", e.Name, provider.MinIdleTimeoutSeconds, provider.MaxIdleTimeoutSeconds)
 	}

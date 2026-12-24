@@ -18,6 +18,7 @@ const (
 	CodeNavigationFailed  Code = "browser.navigation_failed"
 	CodeNavigationTimeout Code = "browser.navigation_timeout"
 	CodeNoTab             Code = "browser.no_tab"
+	CodeTooManyTabs       Code = "browser.too_many_tabs"
 	CodeTabClosed         Code = "browser.tab_closed"
 	CodeUnknownRef        Code = "browser.unknown_ref"
 	CodeStaleRef          Code = "browser.stale_ref"
@@ -30,6 +31,7 @@ const (
 	CodeWaitTimeout       Code = "browser.wait_timeout"
 	CodeBadStep           Code = "browser.bad_step"
 	CodeScriptFailed      Code = "browser.script_failed"
+	CodeScriptTimeout     Code = "browser.script_timeout"
 	CodeOriginChanged     Code = "browser.origin_changed"
 	CodeUnconfirmedSecret Code = "browser.unconfirmed_secret"
 )

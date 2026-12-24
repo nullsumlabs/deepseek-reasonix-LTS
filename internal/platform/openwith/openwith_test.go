@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"reasonix/internal/base/testenv"
 )
 
 // fake is a machine whose disk is a set of paths.
@@ -200,7 +202,7 @@ func TestALinkIntoAProjectIsNeverStarted(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating links needs a privilege Windows tests do not hold")
 	}
-	root := t.TempDir()
+	root := testenv.TempDir(t)
 	project := filepath.Join(root, "project")
 	bin := filepath.Join(root, "bin")
 	for _, d := range []string{filepath.Join(project, "node_modules", ".bin"), bin} {
@@ -254,5 +256,60 @@ func TestALinkIntoAProjectIsNeverStarted(t *testing.T) {
 	m.forbidden = []string{project}
 	if c, ok := m.resolve(targets[1], filepath.Join(root, "x")); !ok || c.exe != filepath.Join(bin, "code") {
 		t.Fatalf("a link to an installed program was refused: %v %v", c, ok)
+	}
+}
+
+func TestAProgramInsideAProjectIsReportedWithWhereAndWhy(t *testing.T) {
+	f := newFake(t, "linux", map[string]string{"PATH": "/home/u/.local/bin:/usr/bin"})
+	f.files["/home/u/.local/bin/cursor"] = true
+	f.m.forbidden = []string{"/home/u"}
+	var cursor, idea Status
+	for _, s := range f.m.list() {
+		switch s.ID {
+		case "cursor":
+			cursor = s
+		case "idea":
+			idea = s
+		}
+	}
+	if cursor.Available || cursor.Why != WhyInsideProject || cursor.Within != "/home/u" {
+		t.Fatalf("cursor = %+v, want it unavailable because it sits inside the project folder, naming that folder", cursor)
+	}
+	if idea.Available || idea.Why != "" || idea.Within != "" {
+		t.Fatalf("idea = %+v, want a program that is simply not installed to carry no reason", idea)
+	}
+}
+
+func TestAProgramOutsideEveryProjectCarriesNoReason(t *testing.T) {
+	f := newFake(t, "linux", map[string]string{"PATH": "/home/u/.local/bin:/usr/bin"})
+	f.files["/home/u/.local/bin/cursor"] = true
+	f.m.forbidden = []string{"/home/u/project"}
+	for _, s := range f.m.list() {
+		if s.ID == "cursor" && (!s.Available || s.Why != "" || s.Within != "") {
+			t.Fatalf("cursor = %+v, want it listed and carrying no reason", s)
+		}
+	}
+}
+
+func TestLinuxTerminalFollowsTheMachinesDefaultBeforeAnyFixedOrder(t *testing.T) {
+	dir := "/home/a/proj"
+	f := newFake(t, "linux", map[string]string{"PATH": "/usr/bin"})
+	f.dirs[dir] = true
+	f.files["/usr/bin/konsole"] = true
+	f.files["/usr/bin/kitty"] = true
+	if _, err := f.m.open("terminal", dir); err != nil {
+		t.Fatal(err)
+	}
+	if want := []call{{"/usr/bin/konsole", []string{"--workdir", dir}}}; !reflect.DeepEqual(f.started, want) {
+		t.Fatalf("without a default-terminal launcher started %v, want %v", f.started, want)
+	}
+
+	f.started = nil
+	f.files["/usr/bin/xdg-terminal-exec"] = true
+	if _, err := f.m.open("terminal", dir); err != nil {
+		t.Fatal(err)
+	}
+	if want := []call{{"/usr/bin/xdg-terminal-exec", []string{"--dir=" + dir}}}; !reflect.DeepEqual(f.started, want) {
+		t.Fatalf("with xdg-terminal-exec started %v, want %v", f.started, want)
 	}
 }

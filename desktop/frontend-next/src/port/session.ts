@@ -1,5 +1,6 @@
 import type { ModelMode } from "./model";
-import type { StoredAttachment, Via } from "./wire";
+import type { CompositionSummary } from "./composition";
+import type { ArgumentNormalization, StoredAttachment, Via } from "./wire";
 // A conversation and the states it passes through: what is running, what it
 // cost, and the points it can be wound back to.
 // GET /history: the event stream is live-only, so a reload rebuilds from these.
@@ -34,6 +35,7 @@ export interface HistoryMessage {
   // The host's own account of a result that did not succeed. Without it a
   // rebuilt card has only the words, which a tool's own output can imitate.
   toolFailed?: boolean;
+  deliveries?: import("./workspace").DeliveredFile[];
   toolRefusalCode?: string;
   // outputDiff marks a rebuilt shell result whose whole output is a unified
   // diff, re-derived by the host so a reopened transcript renders it as one.
@@ -47,8 +49,27 @@ export interface HistoryToolCall {
   id: string;
   name: string;
   arguments?: string;
+  argumentNormalization?: ArgumentNormalization;
   resolvedName?: string;
   capabilityId?: string;
+}
+
+export interface HistoryToolContext {
+  messageIndex: number;
+  ordinal: number;
+  call: HistoryToolCall;
+}
+
+export interface HistoryPage {
+  messages: HistoryMessage[];
+  toolContext: HistoryToolContext[];
+  snapshot: string;
+  start: number;
+  end: number;
+  total: number;
+  hasMoreBefore: boolean;
+  nextCursor?: string;
+  turnStartedAt?: number;
 }
 
 // GET /todos as internal/frontend/serve writes it: the canonical task list, the latest
@@ -222,7 +243,17 @@ export interface Decision {
   questions?: DecisionQuestion[];
 }
 
+// The vendor's billing window for the model's rate, sent only where the vendor's
+// own schedule applies. changesAt is absent when no flip is ahead.
+export interface Tariff {
+  peak: boolean;
+  changesAt?: string;
+}
+
 export interface SessionStatus {
+  agentComposition?:CompositionSummary|null;
+  agentCompositionLocked?:boolean;
+  tariff?: Tariff;
   // Whether the current model reads images at all, and whether that answer was
   // ever given: a relay forwards models nothing here has a label for, and an
   // undeclared one is not the same claim as a text-only one.
@@ -262,6 +293,8 @@ export interface SessionStatus {
   sessionCostQuote?: import("./wire").CostQuote;
   sessionUsage?: SessionUsage;
   jobs?: JobEntry[];
+  // This session's jobs that have finished, kept apart from the running ones.
+  endedJobs?: JobEntry[];
 }
 
 /** What a goal has used so far. work time counts active work, not pauses. */
@@ -305,6 +338,11 @@ export interface JobEntry {
   detail?: string;
   status: string;
   startedAt: number;
+  // How a job that has ended did: when, a command's exit status, and for any
+  // job the last line it wrote.
+  endedAt?: number;
+  exitCode?: number;
+  tail?: string;
 }
 
 // The end of a running job's output, for a person looking at it: how much the
@@ -313,6 +351,16 @@ export interface JobOutput {
   text: string;
   status: string;
   bytes: number;
+  truncated: boolean;
+}
+
+// One window onto the output of one tool call as the history carries it: where
+// Text starts, the whole length, and whether more follows.
+export interface ToolOutputPage {
+  callId: string;
+  text: string;
+  bytes: number;
+  offset: number;
   truncated: boolean;
 }
 
@@ -351,4 +399,14 @@ export interface SessionUsage {
   cacheUnknown?: number;
   workMs: number;
   sources: SourceUsage[];
+  // The first executor request in these totals, which it is also in.
+  coldStart?: ColdStartUsage;
+}
+
+// The session's opening executor request, split the way the ledger split it.
+export interface ColdStartUsage {
+  promptTokens: number;
+  cacheHit: number;
+  cacheMiss: number;
+  cacheUnknown?: number;
 }

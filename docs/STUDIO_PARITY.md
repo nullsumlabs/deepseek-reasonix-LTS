@@ -2,7 +2,7 @@
 owner: @esengine
 backup: @SivanCola
 status: active
-reviewed: 2026-10-08
+reviewed: 2026-10-29
 ---
 
 # Studio parity with the 1.x desktop app
@@ -53,11 +53,13 @@ Checked against `studio` at `d779d89bc` on 2026-10-08.
 | --- | --- | --- |
 | Skill invocation shown as a badge in the transcript | Have differently | Composer chips in `ui/skillchips.ts`; the transcript shows plain `/name` text; #12383 (#11145 closed) |
 | Slash and `@` completion | Have | `ui/Completion.tsx` |
+| Drag workspace files and folders into chat / 拖拽工作区文件和文件夹到对话 | Have | `ui/filedrag.ts`: file tree, search results and Git changes share the composer reference intake; 文件树、搜索结果和 Git 改动共用引用入口；#12771 |
 | "Add to chat" bar on selected transcript text | Missing | #11954 |
 | Find in the conversation | Have | `ui/Find.tsx` |
 | Turn navigator | Have differently | Scroll rail with marks in `ui/Transcript.tsx` |
 | Model picker with vendor icons, search and favourites | Missing | #12354, #11403 |
 | Reasoning effort picker | Have differently | Names plus one-line descriptions, only levels the model supports; do not revert to raw `high` and `max` |
+| Agent composition / Agent 组合 | Have differently | One composer status-row menu for selection and management; Standard/Minimal cards and separate custom presets in Settings → Agent presets (`ui/AgentPresets.tsx`). 输入框顶部统一菜单选择和管理组合，管理页提供标准、精简两种内置卡片和独立自定义区域，默认不绑定，明确选择精简／自定义组合后启用；人设保留前后缀与运行时上下文开关。 |
 | Approval card offering "allow matching actions this session" | Unverified | Mock fixture shows two buttons only; #12020 (closed) |
 | Plan and todo panel | Have | `ui/Plan.tsx` |
 | Subagents panel | Have differently | `ui/Pane.tsx`, `ui/delegation.ts`; running-state gaps in #12410, #12284 |
@@ -70,6 +72,7 @@ Checked against `studio` at `d779d89bc` on 2026-10-08.
 | Feature | Status | Studio location or tracking |
 | --- | --- | --- |
 | Command palette | Have | `ui/Palette.tsx` |
+| Full-screen settings | Have differently | `ui/Settings.tsx`: fixed desktop navigation, full-width single-column cards, expanded category editors and pill navigation. |
 | Completion sound | Missing | #11876; no audio call in `desktop/frontend-next/src` or `desktop/electron/src` |
 | Soft Aurora colour style | Missing | #11680; the kernel still accepts `theme_style="aurora"` |
 | Theme gallery and import | Have differently | `ui/Appearance.tsx`, theme packs in `docs/THEME_PACK.md` |
@@ -87,9 +90,10 @@ Checked against `studio` at `d779d89bc` on 2026-10-08.
 | Browser panel | Have | `ui/BrowserPanel.tsx` |
 | Integrated terminal panel | Unverified | `ui/Shell.tsx` only chooses the shell; no terminal view was found by name; no issue yet |
 | Worktree merge dialog | Unverified | Worktree handling exists in `ui/Workspaces.tsx`; the merge flow was not checked |
-| Scheduled tasks (heartbeat) | Missing | #11384 |
+| Scheduled tasks (heartbeat) | Have differently | Scheduled runs exist (`ui/ScheduledRuns.tsx` and the schedule API, with budgets, breakers and pause reasons); 1.x's separate heartbeat loop was not ported; #11384 |
 | Keyboard shortcuts cheat sheet | Unverified | Key handling is in `ui/keys.ts`, `ui/windowkeys.ts`; no cheat sheet found by name; no issue yet |
-| CSV and media preview in the workspace panel | Unverified | `ui/WorkbenchPanel.tsx` and `ui/CodeEditor.tsx` exist; file kinds not checked |
+| CSV and media preview in the workspace panel | Have differently | `ui/document`: CSV/TSV, PDF and still images render in the workbench; audio/video remain unsupported. CSV/TSV、PDF 和图片可直接阅读，音视频仍不支持内联预览。 |
+| File delivery cards / 文件交付卡片 | Have | `present_files` and `ui/document/DeliveryCard.tsx`: validated file references reopen in the shared workbench; auxiliary actions live in More. 已验证文件引用复用工作台标签，辅助操作位于“更多”。 |
 | IM gateway (WeChat, Feishu, QQ) | Removed on purpose | Commit `f352dfbec` "remove the IM bot gateway"; `docs/MIGRATING.md` keeps the `[bot]` section untouched; #11952 asks for it back |
 
 ## Rows added by Studio
@@ -97,7 +101,8 @@ Checked against `studio` at `d779d89bc` on 2026-10-08.
 | Feature | Status | Studio location |
 | --- | --- | --- |
 | Per-model display aliases | Have | Model service settings and chat picker; [configuration and scope](MODEL_DISPLAY_ALIASES.md); #11774 |
+| Model connection health | Have | Opt-in status chips in the existing grouped picker; [scope and limits](MODEL_CONNECTION_HEALTH.md). 默认关闭，保留账户分组与接口域名。 |
 | Icon rail with three display modes | Have | #12377, #12428; sidebar footer entries appear only when icon navigation is hidden (#12478) |
-| Usage, feedback, account and settings footer / 用量、反馈、账号与设置底部入口 | Have differently | `ui/Nav.tsx` when navigation is visible; `ui/Sidebar.tsx` otherwise, including the narrow-window drawer. 导航可见时使用图标栏入口，隐藏时保留侧栏入口 (#12478) |
+| Usage, feedback, account and settings footer / 用量、反馈、账号与设置底部入口 | Have differently | `ui/Nav.tsx` when navigation is visible; `ui/SidebarTools.tsx` otherwise: labelled Settings and Feedback rows, with enabled shortcuts in an icon-and-name card available by hover, click or keyboard, including the narrow-window drawer. Saved entry order and visibility are preserved. |
 | Completed-unread marker on sessions | Have | #12218 |
 | Workbench browser-tab menu / 工作台浏览器标签菜单 | Have differently | `ui/WorkbenchPanel.tsx` and `ui/BrowserTabMenu.tsx`: close one, others, right or all through the controller; files are excluded from bulk closing. 控制器关闭页面，批量操作保留文件 (#12067, #12348, #11645) |

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -53,6 +54,15 @@ type progressMark struct {
 	todo     int
 }
 
+// ledgerMark is the receipt count to score a round against, or zero before any
+// ledger exists.
+func (a *Agent) ledgerMark() int {
+	if a.task.ledger == nil {
+		return 0
+	}
+	return a.task.ledger.Len()
+}
+
 func (a *Agent) markProgressRound() progressMark {
 	return progressMark{receipts: a.ledgerMark(), todo: a.task.todoRevs.progress}
 }
@@ -60,7 +70,7 @@ func (a *Agent) markProgressRound() progressMark {
 // settleProgressRound scores the round that just ran and reports the watch when
 // it is stalled, or when it stops being so. The error is non-nil only when the
 // user's pause setting asks for the run to end here.
-func (a *Agent) settleProgressRound(state *turnRuntime, mark progressMark) error {
+func (a *Agent) settleProgressRound(ctx context.Context, state *turnRuntime, mark progressMark) error {
 	cfg := a.progressWatchConfig()
 	if cfg.Rounds <= 0 && cfg.TokenMultiple <= 0 {
 		return nil
@@ -89,7 +99,6 @@ func (a *Agent) settleProgressRound(state *turnRuntime, mark progressMark) error
 	if !report.Pausing {
 		return nil
 	}
-	a.emitTurnShadows(a.turn.turnInput, true)
 	return newNoProgressPause(report)
 }
 

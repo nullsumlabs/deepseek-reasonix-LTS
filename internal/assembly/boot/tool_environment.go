@@ -8,22 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
 
-	"reasonix/internal/base/workspaceid"
 	"reasonix/internal/contract/config"
 	"reasonix/internal/contract/tool"
-	"reasonix/internal/ext/extension/sidecar"
-	"reasonix/internal/ext/plugin"
-	"reasonix/internal/runtime/agent"
 	"reasonix/internal/safety/egress"
 	"reasonix/internal/safety/sandbox"
-	"reasonix/internal/state/observation"
 	"reasonix/internal/state/sessiontemp"
-	"reasonix/internal/state/trustedstate"
 	"reasonix/internal/tools/builtin"
 )
 
@@ -43,7 +36,6 @@ type toolEnvironment struct {
 	readPaths       *builtin.PathResolver
 	sessionTemp     *sessiontemp.Manager
 	egress          *egress.Proxy
-	evidenceSeal    *agent.EvidenceSeal
 }
 
 func (env toolEnvironment) targetAccessCheck() tool.TargetAccessCheck {
@@ -76,15 +68,15 @@ func resolveToolEnvironment(opts Options, cfg *config.Config, roots config.Roots
 	if opts.SandboxNetworkOverride != nil {
 		env.network = *opts.SandboxNetworkOverride
 	}
-	bashMode := cfg.BashMode()
-	if override := strings.TrimSpace(opts.SandboxBashOverride); override != "" {
-		bashMode = override
-	}
+	bashMode := effectiveBashMode(opts, cfg)
 	// Config repair outside the workspace goes through the approval-gated file
 	// tools, never raw shell writes, so the bash write roots stay unwidened.
 	env.managedConfig = builtin.NewManagedConfigPaths(config.ReasonixManagedConfigPaths())
 	env.bash = sandbox.Spec{Mode: bashMode, WriteRoots: env.writeRoots, Pins: sandbox.PinWriteRoots(env.writeRoots), ForbidReadRoots: env.forbidReadRoots, Network: env.network,
 		HostAuthorities: sandbox.ParseAuthorities(cfg.Sandbox.HostAuthorities), AllowDevices: cfg.Sandbox.AllowDevices, Shell: shell, ShellEnv: cfg.Tools.Shell.Env}
+	// On Windows an enforcing spec is prepared here: its roots granted to the
+	// restricted token, or the reason it cannot be. Elsewhere this changes nothing.
+	env.bash = sandbox.GrantSpec(env.bash, roots.SandboxDir())
 	// Agent writes into Reasonix's own session stores race the app's saves;
 	// an explicit allow_write entry stays the sanctioned escape hatch.
 	allowWriteRoots := cfg.AllowWriteRoots()
@@ -92,7 +84,6 @@ func resolveToolEnvironment(opts Options, cfg *config.Config, roots config.Roots
 		allowWriteRoots = nil
 	}
 	env.sessionGuard = builtin.NewSessionDataGuard(roots.MemoryUserDir(), allowWriteRoots)
-	env.evidenceSeal = openEvidenceSeal(roots.MemoryUserDir(), root, env.bash)
 	if env.bash.Mode == "enforce" && !sandbox.AvailableFor(env.bash) {
 		fmt.Fprintln(stderr, "warning: "+sandbox.UnavailableMessageFor(env.bash))
 	}
@@ -161,24 +152,4 @@ func listenEgressSocket(p *egress.Proxy) error {
 		return err
 	}
 	return p.ListenUnix(filepath.Join(dir, "reasonix", "egress", egress.NewToken()+".sock"))
-}
-
-// openEvidenceSeal places Trusted Host State where the file tools' guard
-// refuses writes. At every write it asks the components that start what the
-// model drives — the bash sandbox, the MCP and extension launchers — whether
-// any of them left a way in; only they know the integrity level.
-func openEvidenceSeal(stateRoot, workspace string, bash sandbox.Spec) *agent.EvidenceSeal {
-	stream := workspaceid.PathFingerprint(workspace)
-	if strings.TrimSpace(stateRoot) == "" || stream == "" {
-		return nil
-	}
-	dir := filepath.Join(stateRoot, builtin.TrustedStateDir)
-	integrity := func() trustedstate.IntegrityLevel {
-		if !plugin.LaunchedUnconfinedProcess() && !sidecar.LaunchedUnconfinedProcess() && sandbox.WriteProtects(bash, dir) {
-			return trustedstate.HostProtected
-		}
-		return trustedstate.TamperEvidentOnly
-	}
-	store := trustedstate.Open(dir, integrity)
-	return &agent.EvidenceSeal{Store: store, Stream: stream, Root: workspace, Observer: observation.NewObserver(store, observation.DefaultPolicy(stateRoot))}
 }

@@ -4,18 +4,20 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
+import { EventEmitter } from "node:events";
 
 const require = createRequire(import.meta.url);
 const cuaContract = require("../../../internal/platform/computer/cua-driver.lock.json");
 const { parse, readActs, start } = require("../src/host.js");
 const { contextTemplate, editMenuTemplate, applicationMenuTemplate, menuInstaller } = require("../src/editmenu.js");
+const { textContextTemplate, textContextMenuHandler } = require("../src/textcontextmenu.js");
 const { uiLanguage } = require("../src/uilang.js");
 const { externalTarget } = require("../src/links.js");
 const { offerCleanup, ownBundle } = require("../src/legacy.js");
 const { stripPackageGrants, readReport, unpaintedWindowCause } = require("../src/packagegrants.js");
 const { groundFor, themeSourceFor, GROUND } = require("../src/ground.js");
 const { folderAnswer } = require("../src/folderpanel.js");
-const { pick, loadPrefs, savePrefs, registerPrefs } = require("../src/prefs.js");
+const { pick, loadPrefs, savePrefs, registerPrefs, PAGE_SLEEP_MS, pageSleepAfterMs } = require("../src/prefs.js");
 
 const TOKEN = "a".repeat(64);
 const line = (over) => JSON.stringify({ version: 1, origin: "http://127.0.0.1:8080", token: TOKEN, ...over });
@@ -82,6 +84,136 @@ test("the context menu mirrors what the page says is possible", () => {
   assert.deepEqual(byRole, {
     undo: true, redo: false, cut: true, copy: true, paste: false, selectAll: true,
   });
+});
+
+test("a reader's generic text menu never offers mutation roles", () => {
+  const items = contextTemplate({ isEditable: false, selectionText: "picked",
+    editFlags: { canCopy: true, canSelectAll: true, canCut: true, canPaste: true, canUndo: true } }, "en");
+  assert.deepEqual(items.map((item) => item.role), ["copy", "selectAll"]);
+  assert.ok(items.every((item) => item.enabled));
+});
+
+const textMenuRequest = (over = {}) => ({
+  editable: true, selected: true, canUndo: true, canRedo: false, quote: true, x: 12.5, y: 24, ...over,
+});
+const menuRoles = (items) => Object.fromEntries(items.filter((item) => item.role || item.id)
+  .map((item) => [item.role ?? item.id, item.enabled]));
+
+test("workbench native menus distinguish editable and reader surfaces and translate quoting", () => {
+  const editable = textContextTemplate(textMenuRequest(), "en", () => {});
+  assert.deepEqual(menuRoles(editable), { undo: true, redo: false, cut: true, copy: true, paste: true, selectAll: true });
+  assert.equal(editable.at(-1).label, "Add to conversation");
+  assert.ok(editable.filter((item) => item.role).every((item) => !item.click));
+  const empty = textContextTemplate(textMenuRequest({ selected: false }), "en", () => {});
+  assert.deepEqual(menuRoles(empty), { undo: true, redo: false, cut: false, copy: false, paste: true, selectAll: true });
+  assert.equal(empty.filter((item) => item.click).length, 3);
+  const reader = textContextTemplate(textMenuRequest({ editable: false }), "zh", () => {});
+  assert.deepEqual(menuRoles(reader), { copy: true, selectAll: true });
+  assert.equal(reader.at(-1).label, "加入对话");
+  assert.deepEqual(textContextTemplate(textMenuRequest({ editable: false, selected: false }), "en", () => {}), []);
+  assert.equal(textContextTemplate(textMenuRequest({ quote: false }), "en", () => {}).filter((item) => item.click).length, 3);
+});
+
+function textMenuHarness() {
+  const contents = Object.assign(new EventEmitter(), {
+    mainFrame: { url: "http://127.0.0.1:8080/" }, getZoomFactor: () => 1.5,
+  });
+  const window = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false });
+  const menus = [];
+  const Menu = { buildFromTemplate: (template) => {
+    const menu = { template, popup: (options) => { menu.options = options; },
+      closePopup: (target) => { assert.equal(target, window); menu.closed = true; } };
+    menus.push(menu);
+    return menu;
+  } };
+  const event = { sender: contents, senderFrame: contents.mainFrame };
+  const handle = textContextMenuHandler(Menu, (e) => e.sender === contents ? window : null,
+    () => "http://127.0.0.1:8080", () => "en");
+  return { contents, window, menus, event, handle };
+}
+
+test("native workbench popup returns quote or dismissal and uses zoomed client coordinates", async () => {
+  const h = textMenuHarness();
+  const picked = h.handle(h.event, textMenuRequest());
+  const menu = h.menus[0];
+  assert.equal(menu.options.window, h.window);
+  assert.equal(menu.options.x, 19);
+  assert.equal(menu.options.y, 36);
+  menu.template.at(-1).click();
+  menu.options.callback();
+  assert.equal(await picked, "quote");
+  const dismissed = h.handle(h.event, textMenuRequest());
+  h.menus[1].options.callback();
+  assert.equal(await dismissed, "");
+  assert.equal(h.contents.listenerCount("destroyed"), 0);
+  assert.equal(h.window.listenerCount("closed"), 0);
+});
+
+test("workbench history and select-all commands return editor actions, not native roles", async () => {
+  const h = textMenuHarness();
+  for (const [action, accelerator] of [
+    ["undo", "CommandOrControl+Z"],
+    ["redo", process.platform === "darwin" ? "CommandOrControl+Shift+Z" : "CommandOrControl+Y"],
+    ["selectAll", "CommandOrControl+A"],
+  ]) {
+    const result = h.handle(h.event, textMenuRequest({ canRedo: true }));
+    const menu = h.menus.at(-1);
+    const item = menu.template.find((entry) => entry.id === action);
+    assert.equal(item.role, undefined);
+    assert.equal(item.accelerator, accelerator);
+    assert.equal(item.enabled, true);
+    item.click();
+    menu.options.callback();
+    assert.equal(await result, action);
+  }
+  const disabled = textContextTemplate(textMenuRequest({ canUndo: false }), "en", () => {});
+  assert.equal(disabled.find((item) => item.id === "undo").enabled, false);
+  assert.equal(disabled.find((item) => item.id === "redo").enabled, false);
+});
+
+test("native workbench popup rejects foreign senders, subframes, origins and malformed capabilities", async () => {
+  const h = textMenuHarness();
+  for (const event of [
+    { ...h.event, sender: {} },
+    { ...h.event, senderFrame: { url: h.contents.mainFrame.url } },
+    { ...h.event, senderFrame: null },
+  ]) assert.equal(await h.handle(event, textMenuRequest()), "");
+  for (const url of ["http://127.0.0.1:8081/", "http://127.0.0.1:8080.evil/", "about:blank"]) {
+    h.contents.mainFrame.url = url;
+    assert.equal(await h.handle(h.event, textMenuRequest()), "");
+  }
+  h.contents.mainFrame.url = "http://127.0.0.1:8080/";
+  for (const request of [null, [], {}, textMenuRequest({ selected: "yes" }),
+    textMenuRequest({ canUndo: 1 }), textMenuRequest({ quote: undefined }),
+    textMenuRequest({ x: NaN }), textMenuRequest({ y: Infinity }), textMenuRequest({ x: "1" }),
+    textMenuRequest({ items: [{ role: "quit" }] })]) {
+    assert.equal(await h.handle(h.event, request), "");
+  }
+  assert.equal(await h.handle(h.event, textMenuRequest({ editable: false, selected: false })), "");
+  assert.equal(h.menus.length, 0);
+});
+
+test("native workbench popups settle and clean up on navigation, destruction and replacement", async () => {
+  for (const lifecycle of ["navigation", "contents", "window", "replacement"]) {
+    const h = textMenuHarness();
+    const pending = h.handle(h.event, textMenuRequest());
+    if (lifecycle === "navigation") {
+      h.contents.emit("did-start-navigation", { isMainFrame: false });
+      assert.equal(h.menus[0].closed, undefined);
+      h.contents.emit("did-start-navigation", { isMainFrame: true });
+    } else if (lifecycle === "contents") h.contents.emit("destroyed");
+    else if (lifecycle === "window") h.window.emit("closed");
+    else {
+      const next = h.handle(h.event, textMenuRequest());
+      h.menus[1].options.callback();
+      assert.equal(await next, "");
+    }
+    assert.equal(await pending, "");
+    assert.equal(h.menus[0].closed, true);
+    assert.equal(h.contents.listenerCount("did-start-navigation"), 0);
+    assert.equal(h.contents.listenerCount("destroyed"), 0);
+    assert.equal(h.window.listenerCount("closed"), 0);
+  }
 });
 
 test("the edit menu's labels follow the interface language, not the system's", () => {
@@ -493,7 +625,7 @@ test("Windows is given the format it reads the small sizes from", () => {
   assert.equal(iconFile("linux"), "icon.png");
 });
 
-const { profileFor } = require("../src/instance.js");
+const { profileFor, instanceID } = require("../src/instance.js");
 
 // Two homes are two Studios, and the profile is what carries that into the
 // platform's own lock. Sharing one would make the second launch look like a
@@ -507,6 +639,14 @@ test("each instance gets a profile of its own", () => {
   // An identity nobody could work out leaves the default alone rather than
   // inventing a profile that no second launch would agree on.
   assert.equal(profileFor(base, ""), base);
+});
+
+test("the instance probe runs the kernel without a console window of its own", () => {
+  let options;
+  const run = (binary, args, opts) => { options = { binary, args, opts }; return "abc123\n"; };
+  assert.equal(instanceID("host", run), "abc123");
+  assert.deepEqual(options.args, ["-instance-id"]);
+  assert.equal(options.opts.windowsHide, true);
 });
 
 // A program that cannot be started emits "error" and never "exit". Waiting for
@@ -586,7 +726,7 @@ test("a kernel that never answers is started once and not retried", { skip: proc
 test("each failure cause gets its own explanation in both languages", () => {
   const { startupFailure } = require("../src/shelllog.js");
   const seen = new Set();
-  for (const code of ["timeout", "exited", "spawn"]) {
+  for (const code of ["timeout", "exited", "spawn", "unreachable"]) {
     for (const locale of ["en", "zh-CN"]) {
       const { detail } = startupFailure(locale, "r", "/logs", code);
       assert.ok(!seen.has(detail), `${code}/${locale} repeated another cause's text`);
@@ -594,6 +734,17 @@ test("each failure cause gets its own explanation in both languages", () => {
     }
   }
   assert.equal(startupFailure("en", "r", "/logs", "overflow").detail, "r\n\nLogs are in:\n/logs");
+});
+
+test("the shell finds out at once that the host it started cannot be reached", async () => {
+  const net = require("node:net");
+  const { probeHost } = require("../src/hostprobe.js");
+  const server = net.createServer((socket) => socket.end());
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await probeHost(`http://127.0.0.1:${port}`, 2000);
+  await new Promise((resolve) => server.close(resolve));
+  await assert.rejects(probeHost(`http://127.0.0.1:${port}`, 2000), (err) => err.code === "unreachable");
 });
 
 // A fake child: only the stdout half readActs touches, and a way to push bytes
@@ -1018,6 +1169,30 @@ test("only the Studio window reads or writes the preferences", () => {
   ask("prefs:save", "studio", { "rx-theme": "light" });
   assert.deepEqual(loadPrefs(file), { "rx-theme": "light" });
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("only the Studio main frame reports a validated resolved theme", () => {
+  const handlers = {};
+  const studio = { mainFrame: {} };
+  const browser = { mainFrame: {} };
+  const paints = [];
+  registerPrefs({ on: (name, fn) => (handlers[name] = fn) }, () => "", event => event.sender === studio,
+    () => {}, paint => paints.push(paint));
+  const send = (sender, senderFrame, paint) => handlers["prefs:theme"]({ sender, senderFrame }, paint);
+  send(browser, browser.mainFrame, { mode: "scheduled", scheme: "dark" });
+  send(studio, {}, { mode: "scheduled", scheme: "dark" });
+  send(studio, null, { mode: "scheduled", scheme: "dark" });
+  for (const paint of [null, [], "dark", { mode: "scheduled" }, { mode: "scheduled", scheme: "auto" },
+    { mode: "other", scheme: "dark" }, { mode: "light", scheme: "dark" }, { mode: "dark", scheme: "light" }]) {
+    send(studio, studio.mainFrame, paint);
+  }
+  assert.deepEqual(paints, []);
+  for (const mode of ["scheduled", "auto", "dark"]) send(studio, studio.mainFrame, { mode, scheme: "dark", extra: "discarded" });
+  send(studio, studio.mainFrame, { mode: "light", scheme: "light" });
+  assert.deepEqual(paints, [
+    { mode: "scheduled", scheme: "dark" }, { mode: "auto", scheme: "dark" },
+    { mode: "dark", scheme: "dark" }, { mode: "light", scheme: "light" },
+  ]);
 });
 
 function elf64(interpreter, machine = 62) {
@@ -1573,6 +1748,174 @@ test("a host that exits before its handshake is logged and shown, not swallowed"
   }
 });
 
+test("a development shell leaves once the process that launched it is gone", () => {
+  const { watchLauncher } = require("../src/launcher.js");
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    // POSIX hands an orphan to another parent; Windows leaves the dead pid in place.
+    for (const [why, end] of [["reparented", (s) => { s.ppid = 1; }], ["died in place", (s) => { s.alive = false; }]]) {
+      const state = { ppid: 4242, alive: true };
+      let lost = 0;
+      watchLauncher({ packaged: false, env: {}, onLost: () => lost++, parent: () => state.ppid, alive: () => state.alive });
+      mock.timers.tick(5000);
+      assert.equal(lost, 0, `${why}: left while the launcher was still there`);
+      end(state);
+      mock.timers.tick(1000);
+      assert.equal(lost, 1, `${why}: stayed after its launcher was gone`);
+      mock.timers.tick(5000);
+      assert.equal(lost, 1, `${why}: told more than once`);
+    }
+
+    const state = { ppid: 4242 };
+    let lost = 0;
+    const watch = watchLauncher({ packaged: false, env: {}, onLost: () => lost++, parent: () => state.ppid, alive: () => true });
+    watch.dispose();
+    state.ppid = 1;
+    mock.timers.tick(5000);
+    assert.equal(lost, 0, "a disposed watch still acted");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a packaged, handed-over or parentless shell belongs to no launcher", () => {
+  const { watchLauncher, handOver } = require("../src/launcher.js");
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const handed = {};
+    handOver(handed);
+    for (const [why, options] of [
+      ["packaged", { packaged: true, env: {}, parent: () => 4242 }],
+      ["handed over by a relaunch", { packaged: false, env: handed, parent: () => 4242 }],
+      ["started by init", { packaged: false, env: {}, parent: () => 1 }],
+    ]) {
+      let lost = 0;
+      let ppid = options.parent();
+      watchLauncher({ ...options, onLost: () => lost++, parent: () => ppid, alive: () => false });
+      ppid = 7;
+      mock.timers.tick(5000);
+      assert.equal(lost, 0, why);
+    }
+    assert.deepEqual(handed, {}, "the hand-over mark reached this shell's own children");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a relaunch hands the shell over before it asks for the restart", () => {
+  const { actHandler } = require("../src/acts.js");
+  const { relaunchForOzonePlatform } = require("../src/ozone.js");
+  const key = "REASONIX_STUDIO_HANDED_OVER";
+  const saved = process.env[key];
+  delete process.env[key];
+  try {
+    const seen = [];
+    actHandler({ app: { relaunch: () => seen.push(process.env[key]) }, showWindow: () => {} })("relaunch");
+    assert.deepEqual(seen, ["1"]);
+  } finally {
+    if (saved === undefined) delete process.env[key];
+    else process.env[key] = saved;
+  }
+  const env = { XDG_SESSION_TYPE: "wayland", DISPLAY: ":0" };
+  const seen = [];
+  relaunchForOzonePlatform({ relaunch: () => seen.push(env[key]), exit: () => {} }, { platform: "linux", env, argv: ["x"] });
+  assert.deepEqual(seen, ["1"]);
+});
+
+test("output for a console the launcher closed is dropped, never thrown", () => {
+  const { EventEmitter } = require("node:events");
+  const { consoleEcho } = require("../src/launcher.js");
+  const stream = Object.assign(new EventEmitter(), { written: [], full: false, broken: false });
+  stream.write = (chunk) => {
+    if (stream.broken) throw Object.assign(new Error("write EIO"), { code: "EIO" });
+    stream.written.push(chunk);
+    return !stream.full;
+  };
+  const echo = consoleEcho(stream);
+  echo("a");
+  stream.full = true;
+  echo("b");
+  echo("c");
+  assert.deepEqual(stream.written, ["a", "b"], "a backed-up console kept queueing");
+  stream.emit("drain");
+  stream.full = false;
+  echo("d");
+  stream.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  echo("e");
+  assert.deepEqual(stream.written, ["a", "b", "d"], "a failed console was written to again");
+
+  const sync = Object.assign(new EventEmitter(), { broken: true, calls: 0 });
+  sync.write = () => {
+    sync.calls++;
+    throw Object.assign(new Error("write EIO"), { code: "EIO" });
+  };
+  const echoSync = consoleEcho(sync);
+  assert.doesNotThrow(() => echoSync("x"));
+  echoSync("y");
+  assert.equal(sync.calls, 1);
+});
+
+test("a shell whose console pipe was closed keeps running", async () => {
+  const { spawn } = require("node:child_process");
+  const script = `
+    const { consoleEcho } = require(${JSON.stringify(require.resolve("../src/launcher.js"))});
+    const echo = consoleEcho(process.stderr);
+    process.stdin.once("data", () => {
+      let n = 0;
+      const timer = setInterval(() => {
+        echo("x".repeat(512) + "\\n");
+        if (++n === 50) { clearInterval(timer); process.stdout.write("survived\\n"); }
+      }, 2);
+    });`;
+  const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "pipe"] });
+  child.stderr.destroy();
+  let out = "";
+  child.stdout.on("data", (chunk) => { out += chunk; });
+  child.stdin.end("go\n");
+  const code = await new Promise((resolve) => child.on("exit", resolve));
+  assert.equal(code, 0);
+  assert.equal(out, "survived\n");
+});
+
+test("the launch credential cookie is put back when something removes it, and only then", async () => {
+  const { keepCredential } = require("../src/credential.js");
+  const { EventEmitter } = require("node:events");
+  const jar = new EventEmitter();
+  const sets = [];
+  const ses = { cookies: Object.assign(jar, { set: async (c) => void sets.push(c) }) };
+  const cookie = { url: "http://127.0.0.1:5000/", name: "reasonix_token", value: "t" };
+  const lines = [];
+  keepCredential(ses, cookie, (l) => lines.push(l));
+  const gone = { name: "reasonix_token", domain: "127.0.0.1" };
+  jar.emit("changed", {}, { ...gone, name: "other" }, "explicit", true);
+  jar.emit("changed", {}, { ...gone, domain: "example.com" }, "explicit", true);
+  jar.emit("changed", {}, gone, "overwrite", true);
+  jar.emit("changed", {}, gone, "explicit", false);
+  assert.equal(sets.length, 0, "an unrelated change must not touch the jar");
+  jar.emit("changed", {}, gone, "evicted", true);
+  assert.deepEqual(sets, [cookie]);
+  assert.match(lines[0], /evicted/);
+});
+
+test("a refused request makes the shell check the credential cookie, and put it back only when it is missing or differs", async () => {
+  const { restoreIfStale } = require("../src/credential.js");
+  const cookie = { url: "http://127.0.0.1:5000/", name: "reasonix_token", value: "t" };
+  const run = async (held) => {
+    const sets = [];
+    const lines = [];
+    const ses = { cookies: { get: async () => held, set: async (c) => void sets.push(c) } };
+    await restoreIfStale(ses, cookie, (l) => lines.push(l));
+    return { sets, lines };
+  };
+  assert.deepEqual((await run([{ name: "reasonix_token", value: "t" }])).sets, [], "a matching cookie is left alone");
+  const missing = await run([]);
+  assert.deepEqual(missing.sets, [cookie]);
+  assert.match(missing.lines[0], /missing/);
+  const stale = await run([{ name: "reasonix_token", value: "old" }]);
+  assert.deepEqual(stale.sets, [cookie]);
+  assert.match(stale.lines[0], /differs/);
+});
+
 test("the tray has a file for every Windows scale, at exactly 16 * scale pixels", () => {
   const { trayAsset, SCALES } = require("../src/trayimage.js");
   const dim = (f) => {
@@ -1588,6 +1931,25 @@ test("the tray has a file for every Windows scale, at exactly 16 * scale pixels"
   assert.equal(trayAsset(1.8).pixels, 32);
   assert.equal(trayAsset(5).pixels, 48);
   assert.equal(trayAsset(NaN).pixels, 16);
+});
+
+test("the macOS tray is a black-on-transparent Template pair, not the colour badge", () => {
+  const { trayImage } = require("../src/trayimage.js");
+  const asked = [];
+  const nativeImage = { createFromPath: (f) => (asked.push(f), { isEmpty: () => false }) };
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  try {
+    trayImage(nativeImage, 2);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+  assert.match(path.basename(asked[0]), /^trayTemplate\.png$/);
+  for (const [file, px] of [["trayTemplate.png", 18], ["trayTemplate@2x.png", 36]]) {
+    const b = fs.readFileSync(path.join(path.dirname(asked[0]), file));
+    assert.deepEqual([b.readUInt32BE(16), b.readUInt32BE(20)], [px, px], file);
+    assert.equal(b[25], 6, `${file} must carry an alpha channel`);
+  }
 });
 
 function pe(machine) {
@@ -1864,6 +2226,31 @@ test("the window frame takes the stored theme, and auto follows the system", () 
   assert.equal(themeSourceFor(undefined), "system");
 });
 
+test("scheduled grounds and frames follow the painted scheme rather than the opposite OS", () => {
+  const prefs = { "rx-theme": "scheduled" };
+  for (const [scheme, systemDark] of [["dark", false], ["light", true]]) {
+    const painted = { mode: "scheduled", scheme };
+    assert.equal(themeSourceFor(prefs, painted), scheme);
+    assert.equal(groundFor(prefs, systemDark, painted), GROUND[scheme]);
+    const saved = { ...prefs, "rx-theme-resolved": scheme };
+    assert.equal(themeSourceFor(saved), scheme);
+    assert.equal(groundFor(saved, systemDark), GROUND[scheme]);
+  }
+  assert.equal(themeSourceFor({ ...prefs, "rx-theme-resolved": "invalid" }), "system");
+});
+
+test("the latest painted mode wins over delayed preference saves without pinning Auto", () => {
+  const stale = { "rx-theme": "scheduled", "rx-theme-resolved": "dark" };
+  const auto = { mode: "auto", scheme: "dark" };
+  assert.equal(themeSourceFor(stale, auto), "system");
+  assert.equal(groundFor(stale, false, auto), GROUND.light);
+  assert.equal(groundFor(stale, true, auto), GROUND.dark);
+  const light = { mode: "light", scheme: "light" };
+  assert.equal(themeSourceFor(stale, light), "light");
+  assert.equal(groundFor(stale, true, light), GROUND.light);
+  assert.equal(themeSourceFor({ "rx-theme": "light" }, { mode: "scheduled", scheme: "dark" }), "dark");
+});
+
 const { accelerationOff, shouldDisableGpu, graphicsReport, graphicsHandler, PREF_KEY: GPU_PREF } = require("../src/graphics.js");
 
 test("hardware acceleration is off only when the saved preference says exactly that", () => {
@@ -2010,7 +2397,6 @@ test("packaging: a Windows installer named for x64 is renamed to amd64", async (
 });
 
 const { stateFile, loadState, saveState, placement, track } = require("../src/windowstate.js");
-const { EventEmitter } = require("node:events");
 
 const AREA = { x: 0, y: 0, width: 1920, height: 1040 };
 const SECOND = { x: 1920, y: 0, width: 1280, height: 1000 };
@@ -2281,6 +2667,530 @@ test("a parked page is attached again when it is shown, and a page already on sc
   assert.deepEqual(calls, ["remove", "add", "bounds 10"], "a page put away and shown again is attached again");
 });
 
+test("a page laid out wider than the pane is scaled to fit it, and keeps the viewport the agent asked for", async () => {
+  const Module = require("node:module");
+  const load = Module._load;
+  Module._load = function (request, ...rest) {
+    if (request === "electron") return { WebContentsView: class {}, session: { fromPartition: () => ({}) } };
+    return load.call(this, request, ...rest);
+  };
+  let BrowserViews;
+  try {
+    ({ BrowserViews } = require("../src/browserviews.js"));
+  } finally {
+    Module._load = load;
+  }
+  const win = {
+    on() {},
+    isDestroyed: () => false,
+    isFocused: () => false,
+    webContents: Object.assign(new EventEmitter(), { isFocused: () => false }),
+    getContentBounds: () => ({ width: 1200, height: 800 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const sent = [];
+  const view = {
+    setBounds() {},
+    webContents: { isDestroyed: () => false, debugger: { sendCommand: async (method, params) => sent.push([method, params]) } },
+  };
+  const views = new BrowserViews({ win, kernelOrigin: "http://127.0.0.1:1" });
+  const entry = { view, at: null, attached: true };
+  views.entries.set("t1", entry);
+  views.keepKeyboard = () => {};
+  entry.override = { width: 1440, height: 1000, deviceScaleFactor: 0, mobile: false };
+  views.show("t1", { x: 0, y: 0, width: 720, height: 800 });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][1].scale, 0.5, "a 1440 wide layout in a 720 wide pane is halved");
+  assert.equal(sent[0][1].width, 1440, "the layout viewport is still the one the agent asked for");
+
+  views.show("t1", { x: 0, y: 0, width: 720, height: 800 });
+  assert.equal(sent.length, 1, "the same pane sends nothing again");
+
+  views.show("t1", { x: 0, y: 0, width: 360, height: 800 });
+  assert.equal(sent.at(-1)[1].scale, 0.25, "a narrower pane scales further");
+
+  views.show("t1", { x: 0, y: 0, width: 2000, height: 1200 });
+  assert.equal(sent.at(-1)[1].scale, 1, "a pane larger than the layout never enlarges it");
+
+  const settled = sent.length;
+  views.fit(entry);
+  assert.equal(sent.length, settled, "an unchanged scale is not sent again");
+  views.fit(entry, true);
+  assert.equal(sent.length, settled + 1, "a capture that dropped the scale gets it back");
+  assert.equal(sent.at(-1)[1].scale, 1);
+  entry.override = undefined;
+  const before = sent.length;
+  views.show("t1", { x: 0, y: 0, width: 500, height: 800 });
+  assert.equal(sent.length, before, "with no override there is nothing to fit");
+});
+
+test("a page given its own viewport is fitted whole into its panel, centred, and never enlarged", () => {
+  const Module = require("node:module");
+  const load = Module._load;
+  Module._load = function (request, ...rest) {
+    if (request === "electron") return { WebContentsView: class {}, session: { fromPartition: () => ({}) } };
+    return load.call(this, request, ...rest);
+  };
+  let placement;
+  try {
+    ({ placement } = require("../src/browserviews.js"));
+  } finally {
+    Module._load = load;
+  }
+  const panel = { x: 380, y: 60, width: 560, height: 620 };
+  assert.deepEqual(placement(panel, null), { at: panel, scale: 1 }, "a page without a viewport of its own fills the panel");
+  for (const none of [{ width: 0, height: 0 }, { width: 0, height: 600 }, { width: 390, height: 0 }, { width: NaN, height: 600 }, { width: 390, height: Infinity }, { width: -1, height: 600 }]) {
+    assert.deepEqual(placement(panel, none), { at: panel, scale: 1 }, `${JSON.stringify(none)} is no viewport at all`);
+  }
+  const wide = placement(panel, { width: 1280, height: 900 });
+  assert.equal(wide.scale, 0.4375);
+  assert.deepEqual(wide.at, { x: 380, y: 173, width: 560, height: 394 });
+  const phone = placement(panel, { width: 390, height: 844 });
+  assert.ok(phone.scale < 1 && phone.at.height <= panel.height && phone.at.width <= panel.width);
+  assert.deepEqual(placement({ x: 20, y: 20, width: 1400, height: 1000 }, { width: 1280, height: 900 }), { at: { x: 80, y: 70, width: 1280, height: 900 }, scale: 1 });
+});
+
+test("input that carries a point is scaled with the page or refused, never sent to the wrong place", () => {
+  const Module = require("node:module");
+  const load = Module._load;
+  Module._load = function (request, ...rest) {
+    if (request === "electron") return { WebContentsView: class {}, session: { fromPartition: () => ({}) } };
+    return load.call(this, request, ...rest);
+  };
+  let scaleInput;
+  try {
+    ({ scaleInput } = require("../src/browserviews.js"));
+  } finally {
+    Module._load = load;
+  }
+  const mouse = { type: "mousePressed", x: 1200, y: 800, button: "left" };
+  assert.equal(scaleInput("Input.dispatchMouseEvent", mouse, 1), mouse, "an unscaled page gets the point as it is");
+  assert.deepEqual(scaleInput("Input.dispatchMouseEvent", mouse, 0.5), { type: "mousePressed", x: 600, y: 400, button: "left" });
+  for (const method of ["Input.dispatchTouchEvent", "Input.dispatchDragEvent", "Input.emulateTouchFromMouseEvent", "Input.synthesizeTapGesture", "Input.synthesizeScrollGesture", "Input.synthesizePinchGesture"]) {
+    const params = { x: 10, y: 20, touchPoints: [{ x: 10, y: 20 }] };
+    assert.equal(scaleInput(method, params, 1), params, `${method} passes on an unscaled page`);
+    assert.throws(() => scaleInput(method, params, 0.5), { code: "input_unscaled" }, `${method} must not reach a scaled page unscaled`);
+  }
+  const key = { type: "keyDown", key: "a" };
+  assert.equal(scaleInput("Input.dispatchKeyEvent", key, 0.5), key, "keys carry no point");
+  assert.equal(scaleInput("Input.insertText", { text: "x" }, 0.5).text, "x");
+});
+
+// The pages' idle sleep. Electron is faked the way the suites above fake it,
+// but richly enough that create() itself runs: a page that never went through
+// create() cannot be watched going to sleep. The module is dropped from the
+// require cache first, because the suites above have already loaded it against
+// their own bare mock, and a cached module never loads again.
+function sleepingViews({ sleepAfterMs = 5, sweepMs = 5, maxAwake = 6, capturePage, failSpawns = 0, hang = null } = {}) {
+  const { EventEmitter } = require("node:events");
+  const created = [];
+  const loads = [];
+  class FakeContents extends EventEmitter {
+    constructor() {
+      super();
+      this.destroyed = false;
+      this.url = "about:blank";
+      this.commands = [];
+      // What maySleep reads off a live page; a test flips these on the fake
+      // the helper's `created` array already hands back.
+      this.audible = false;
+      this.devTools = false;
+      const contents = this;
+      this.debugger = {
+        attach() {},
+        on(event, fn) {
+          contents.on("debugger:" + event, fn);
+        },
+        sendCommand: async (method, params) => {
+          contents.commands.push([method, params]);
+          if (hang === method) return new Promise(() => {});
+          return { data: "cG5n" };
+        },
+      };
+    }
+    isCurrentlyAudible() {
+      return this.audible;
+    }
+    isDevToolsOpened() {
+      return this.devTools;
+    }
+    setWindowOpenHandler(handler) {
+      this.openHandler = handler;
+    }
+    loadURL(url) {
+      this.url = url;
+      loads.push(url);
+      return Promise.resolve();
+    }
+    getURL() {
+      return this.url;
+    }
+    isDestroyed() {
+      return this.destroyed;
+    }
+    close() {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.emit("destroyed");
+    }
+    capturePage() {
+      return capturePage ? capturePage() : Promise.resolve({ isEmpty: () => false, toJPEG: () => Buffer.from("jpeg") });
+    }
+  }
+  class FakeView {
+    constructor({ webPreferences }) {
+      if (failSpawns > 0) {
+        failSpawns--;
+        throw new Error("the view would not build");
+      }
+      this.webPreferences = webPreferences;
+      this.webContents = new FakeContents();
+      created.push(this);
+    }
+    setBorderRadius() {}
+    setBounds() {}
+  }
+  const ses = Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    webRequest: { onBeforeRequest() {} },
+  });
+  const Module = require("node:module");
+  const load = Module._load;
+  Module._load = function (request, ...rest) {
+    if (request === "electron") return { WebContentsView: FakeView, session: { fromPartition: () => ses } };
+    return load.call(this, request, ...rest);
+  };
+  let BrowserViews;
+  try {
+    delete require.cache[require.resolve("../src/browserviews.js")];
+    ({ BrowserViews } = require("../src/browserviews.js"));
+  } finally {
+    Module._load = load;
+  }
+  const win = {
+    on() {},
+    isDestroyed: () => false,
+    isFocused: () => false,
+    webContents: Object.assign(new EventEmitter(), { isFocused: () => false }),
+    getContentBounds: () => ({ width: 1200, height: 800 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const views = new BrowserViews({ win, kernelOrigin: "http://127.0.0.1:1", sleepAfterMs, sweepMs, maxAwake });
+  views.keepKeyboard = () => {};
+  const page = () => {
+    const events = { closed: 0, popups: [], downloads: [] };
+    const handle = views.create({
+      partition: "p" + created.length,
+      url: "https://page.test/",
+      onEvent: () => {},
+      onClosed: () => events.closed++,
+      onPopup: (to) => events.popups.push(to),
+      onDownload: (download) => events.downloads.push(download),
+    });
+    return { handle, events };
+  };
+  return { views, created, loads, page };
+}
+
+test("an idle page nobody is looking at is slept by the sweep and lives on as a tombstone", async (t) => {
+  const { views, created, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const { handle, events } = page();
+  await later(40);
+  assert.deepEqual(views.asleep(handle.targetId), { url: "https://page.test/" }, "the idle page is asleep");
+  assert.ok(views.entries.has(handle.targetId), "the entry survives as a tombstone");
+  assert.equal(views.entries.get(handle.targetId).view, null);
+  assert.match(views.entries.get(handle.targetId).slept.picture, /^data:image\/jpeg;base64,/);
+  assert.equal(created.length, 1, "no view was built for a sleep");
+  assert.equal(events.closed, 0, "the kernel is not told of a sleep");
+});
+
+test("a send to a slept page wakes it, and the call lands on the page it comes back as", async (t) => {
+  const { views, created, loads, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const { handle, events } = page();
+  await later(40);
+  assert.ok(views.asleep(handle.targetId));
+  const built = created.length;
+  await handle.send("Page.captureScreenshot", { format: "png" });
+  assert.equal(created.length, built + 1, "waking built the view again");
+  assert.equal(views.asleep(handle.targetId), null, "the page is awake");
+  assert.ok(views.entries.has(handle.targetId), "the targetId is the one the kernel holds");
+  assert.equal(loads.length, 2, "the load was kicked off again");
+  assert.equal(events.closed, 0, "a wake is not a death");
+  const contents = views.entries.get(handle.targetId).view.webContents;
+  assert.deepEqual(contents.commands.at(-1), ["Page.captureScreenshot", { format: "png" }]);
+});
+
+test("closing a slept page buries it, and the kernel hears of it exactly once", async (t) => {
+  const { views, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const { handle, events } = page();
+  await later(40);
+  assert.ok(views.asleep(handle.targetId));
+  handle.close();
+  assert.equal(events.closed, 1, "the kernel is told once");
+  handle.close();
+  assert.equal(events.closed, 1, "and only once");
+  assert.equal(views.entries.has(handle.targetId), false);
+  assert.equal(views.asleep(handle.targetId), null);
+});
+
+test("a third page costs the least recently touched one its renderer, never the one on screen", async (t) => {
+  const { views, page } = sleepingViews({ sleepAfterMs: 60_000, sweepMs: 60_000, maxAwake: 2 });
+  t.after(() => views.closeAll());
+  const first = page();
+  const second = page();
+  views.show(first.handle.targetId, { x: 0, y: 0, width: 600, height: 400 });
+  // The page on screen is made the oldest on purpose: the cap must go past it.
+  views.entries.get(first.handle.targetId).lastTouch = 1;
+  const third = page();
+  await later(20);
+  assert.ok(views.asleep(second.handle.targetId), "the second page was slept to make room");
+  assert.equal(views.asleep(first.handle.targetId), null, "the page on screen keeps its renderer");
+  assert.equal(views.asleep(third.handle.targetId), null, "the page just created is awake");
+});
+
+test("with the setting off, the cap sleeps no page either", async (t) => {
+  const off = sleepingViews({ sleepAfterMs: Infinity, sweepMs: 5, maxAwake: 2 });
+  t.after(() => off.views.closeAll());
+  const one = off.page();
+  const two = off.page();
+  const three = off.page();
+  await later(20);
+  assert.equal(off.views.asleep(one.handle.targetId), null, "off means nothing sleeps: page one");
+  assert.equal(off.views.asleep(two.handle.targetId), null, "page two");
+  assert.equal(off.views.asleep(three.handle.targetId), null, "page three, though the cap is passed");
+  // The same cap with the setting on still sleeps the least recently touched.
+  const on = sleepingViews({ sleepAfterMs: 60_000, sweepMs: 60_000, maxAwake: 2 });
+  t.after(() => on.views.closeAll());
+  const oldest = on.page();
+  on.page();
+  on.page();
+  await later(20);
+  assert.ok(on.views.asleep(oldest.handle.targetId), "on, the least recently touched page sleeps");
+});
+
+test("the sweep never puts the page the person is looking at to sleep", async (t) => {
+  const { views, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const shown = page();
+  views.show(shown.handle.targetId, { x: 0, y: 0, width: 600, height: 400 });
+  views.entries.get(shown.handle.targetId).lastTouch = 1;
+  await later(40);
+  assert.equal(views.asleep(shown.handle.targetId), null, "the shown page is still awake");
+  assert.ok(views.entries.get(shown.handle.targetId).view, "and its view is still there");
+});
+
+test("closeAll takes the sweep's timer with it, and a suite full of these does not hang", async () => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  try {
+    const { views, page } = sleepingViews({ sleepAfterMs: 10, sweepMs: 10 });
+    page();
+    views.closeAll();
+    assert.equal(views.sweeper, null, "the timer is gone");
+    views.closeAll();
+    assert.equal(views.sweeper, null, "and a second closeAll does not mind");
+    // A page made after the closeAll has nothing left to sleep it: had the
+    // timer survived, this tick would put it to sleep.
+    const { handle } = page();
+    mock.timers.tick(60_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(views.asleep(handle.targetId), null, "no sweep fired after closeAll");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a wake replays the page's domain enables before the next command lands", async (t) => {
+  const { views, created, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const { handle } = page();
+  // What the kernel says once at attach: the domains the page's events come from.
+  await handle.send("Page.enable", {});
+  await handle.send("Page.setLifecycleEventsEnabled", { enabled: true });
+  // A domain switched on mid-session joins the set; one switched off leaves it.
+  await handle.send("Network.enable", {});
+  await handle.send("Network.disable", {});
+  await later(40);
+  assert.ok(views.asleep(handle.targetId));
+  await handle.send("Runtime.evaluate", { expression: "1" });
+  assert.equal(created.length, 2, "the wake built a new view");
+  const said = created[1].webContents.commands.map(([method]) => method);
+  assert.deepEqual(said, ["Page.enable", "Page.setLifecycleEventsEnabled", "Runtime.evaluate"], "the enables are said again, before the next command — and a domain switched off is not switched back on");
+  assert.deepEqual(created[1].webContents.commands[1][1], { enabled: true }, "the parameters the kernel chose are the ones replayed");
+  assert.equal(created[0].webContents.commands.length, 4, "nothing was replayed on the session that died");
+  assert.equal(views.asleep(handle.targetId), null);
+});
+
+test("a wake yields no room: the page asked for outranks the pages left alone", async (t) => {
+  const { views, page } = sleepingViews({ maxAwake: 2, sleepAfterMs: 60, sweepMs: 5 });
+  t.after(() => views.closeAll());
+  const first = page();
+  const second = page();
+  await later(90);
+  assert.ok(views.asleep(first.handle.targetId), "the pages slept once they idled");
+  // The kernel is using the second page when it asks for the first: the cap is
+  // a brake on creation, not a quota held against a page the kernel wants.
+  await second.handle.send("Runtime.evaluate", { expression: "1" });
+  await first.handle.send("Runtime.evaluate", { expression: "1" });
+  assert.equal(views.asleep(first.handle.targetId), null, "the asked-for page woke");
+  assert.equal(views.asleep(second.handle.targetId), null, "the page in use was not slept to make room");
+  assert.ok(views.entries.get(second.handle.targetId).view, "the page in use kept its renderer");
+});
+
+test("a command the sleep outlives is failed, not left hanging", async (t) => {
+  const { views, page } = sleepingViews({ hang: "Runtime.evaluate" });
+  t.after(() => views.closeAll());
+  const { handle } = page();
+  // A session that dies never settles its open calls on its own; the kernel
+  // hears nothing of a sleep, so the sleep itself must answer them. The
+  // failure is held from the moment it is asked, so an early rejection is
+  // never an unhandled one.
+  const asked = handle.send("Runtime.evaluate", { expression: "1" });
+  const held = asked.then(
+    () => "resolved",
+    (err) => err,
+  );
+  await later(40);
+  assert.ok(views.asleep(handle.targetId));
+  const outcome = await held;
+  assert.match(String(outcome && outcome.message), /went to sleep/);
+});
+
+test("a navigation that begins while the picture is taken keeps the page awake", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let taken = 0;
+  const { views, page } = sleepingViews({ capturePage: () => { taken++; return held; } });
+  t.after(() => views.closeAll());
+  const { handle } = page();
+  const entry = views.entries.get(handle.targetId);
+  for (let waited = 0; waited < 40 && taken === 0; waited++) await later(5);
+  assert.ok(taken > 0, "the sweep is mid-capture, the picture never coming");
+  // A navigation starts the only way leave() is reached for one: the page is
+  // attached and the app page holds the keyboard, so it is held out of the
+  // window with a settle pending.
+  views.keyboard.owner = "app";
+  entry.attached = true;
+  views.leave(entry);
+  assert.ok(entry.returning, "the settle is pending");
+  release({ isEmpty: () => false, toJPEG: () => Buffer.from("jpeg") });
+  await later(20);
+  assert.equal(views.asleep(handle.targetId), null, "the page was not slept mid-flight");
+  assert.ok(views.entries.get(handle.targetId).view, "and its view is still there");
+});
+
+test("a spawn that fails leaves no entry behind", (t) => {
+  const { views } = sleepingViews({ failSpawns: 1 });
+  t.after(() => views.closeAll());
+  let closed = 0;
+  assert.throws(
+    () => views.create({ partition: "p0", url: "https://page.test/", onEvent: () => {}, onClosed: () => closed++, onPopup: () => {}, onDownload: () => {} }),
+    /would not build/,
+  );
+  assert.equal(closed, 0, "the kernel is told nothing of a target it never had");
+  assert.equal(views.entries.size, 0, "and no entry is left behind");
+});
+
+test("the nineteenth tombstone costs the oldest its place, and the kernel hears it", async (t) => {
+  const { views, page } = sleepingViews({ maxAwake: 32 });
+  t.after(() => views.closeAll());
+  const pages = [];
+  for (let i = 0; i < 19; i++) pages.push(page());
+  await later(60);
+  assert.ok(views.asleep(pages[18].handle.targetId), "the pages slept");
+  assert.ok(views.asleep(pages[1].handle.targetId), "the younger tombstones keep their place");
+  assert.equal(pages[0].events.closed, 1, "the oldest tombstone was buried and the kernel told");
+  assert.equal(views.asleep(pages[0].handle.targetId), null);
+  assert.equal(views.entries.size, 18, "eighteen tombstones remain");
+});
+
+test("a woken page comes back at the viewport the agent set", async (t) => {
+  const { views, created, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const { handle } = page();
+  const viewport = { width: 390, height: 844, deviceScaleFactor: 0, mobile: false };
+  await handle.send("Emulation.setDeviceMetricsOverride", viewport);
+  await later(40);
+  assert.ok(views.asleep(handle.targetId));
+  await handle.send("Runtime.evaluate", { expression: "1" });
+  assert.equal(created.length, 2, "the wake built a new view");
+  const said = created[1].webContents.commands.map(([method]) => method);
+  assert.deepEqual(said, ["Emulation.setDeviceMetricsOverride", "Runtime.evaluate"], "the viewport is said again to the new session, before the command that woke the page");
+  assert.deepEqual(created[1].webContents.commands[0][1], viewport, "the parameters the agent chose are the ones replayed");
+});
+
+test("a woken page's viewport is fitted into its panel again, at the scale it had before the sleep", async (t) => {
+  const { views, created, page } = sleepingViews({ sleepAfterMs: 60_000, sweepMs: 60_000 });
+  t.after(() => views.closeAll());
+  const { handle } = page();
+  await handle.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, mobile: true });
+  const rect = { x: 0, y: 0, width: 195, height: 422 };
+  views.show(handle.targetId, rect);
+  const overrides = (which) => created[which].webContents.commands.filter(([m]) => m === "Emulation.setDeviceMetricsOverride");
+  const fitted = overrides(0).at(-1);
+  assert.equal(fitted[1].scale, 0.5, "the show fitted the phone viewport into the panel with a scale");
+  views.hide();
+  await views.sleep(views.entries.get(handle.targetId));
+  assert.ok(views.asleep(handle.targetId), "the page slept");
+  await handle.send("Runtime.evaluate", { expression: "1" });
+  assert.equal(created.length, 2, "the wake built a new view");
+  views.show(handle.targetId, rect);
+  assert.deepEqual(overrides(1).at(-1), fitted, "the new session gets the same viewport and scale the show sent before the sleep");
+});
+
+test("a page with a dialog open does not sleep", async (t) => {
+  const { views, created, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const { handle } = page();
+  const contents = created[0].webContents;
+  // The kernel enables Page at attach, so the dialog events reach the shell
+  // through the debugger's message stream.
+  contents.emit("debugger:message", {}, "Page.javascriptDialogOpening", { message: "really?" }, undefined);
+  await later(40);
+  assert.equal(views.asleep(handle.targetId), null, "a page waiting on its answer is not slept under the question");
+  contents.emit("debugger:message", {}, "Page.javascriptDialogClosed", { result: false }, undefined);
+  await later(40);
+  assert.ok(views.asleep(handle.targetId), "the answered dialog sleeps again");
+});
+
+test("a page awaiting a certificate decision does not sleep", async (t) => {
+  const { views, created, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const { handle } = page();
+  const contents = created[0].webContents;
+  contents.emit(
+    "certificate-error",
+    { preventDefault() {} },
+    "https://page.test/",
+    "ERR_CERT_AUTHORITY_INVALID",
+    { fingerprint: "ff:ee", subjectName: "page.test", issuerName: "nobody", validExpiry: 0 },
+    () => {},
+    true,
+  );
+  await later(40);
+  assert.ok(views.entries.get(handle.targetId).certificate, "the certificate waits on the person");
+  assert.equal(views.asleep(handle.targetId), null, "the undecided certificate holds the page awake");
+  views.entries.get(handle.targetId).certificate = null;
+  await later(40);
+  assert.ok(views.asleep(handle.targetId), "once decided, the page sleeps again");
+});
+
+test("a page playing audio does not sleep", async (t) => {
+  const { views, created, page } = sleepingViews();
+  t.after(() => views.closeAll());
+  const { handle } = page();
+  const contents = created[0].webContents;
+  contents.audible = true;
+  await later(40);
+  assert.equal(views.asleep(handle.targetId), null, "the sounding page keeps its renderer");
+  contents.audible = false;
+  await later(40);
+  assert.ok(views.asleep(handle.targetId), "the quieted page sleeps again");
+});
+
 test("rewind notice dismissal survives the desktop preference disk round trip", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rewind-notice-prefs-"));
   const file = path.join(dir, "prefs.json");
@@ -2288,6 +3198,22 @@ test("rewind notice dismissal survives the desktop preference disk round trip", 
   const record = { "rx-rewind-notice-dismissed:tx-saved": "1" };
   savePrefs(file, record);
   assert.deepEqual(loadPrefs(file), record);
+});
+
+test("the page-sleep preference round-trips through the desktop preference file", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "page-sleep-prefs-"));
+  const file = path.join(dir, "prefs.json");
+  t.after(() => { fs.rmSync(file, { force: true }); fs.rmdirSync(dir); });
+  savePrefs(file, { "rx-page-sleep": "on" });
+  assert.deepEqual(loadPrefs(file), { "rx-page-sleep": "on" });
+  savePrefs(file, { "rx-lang": "en" });
+  assert.deepEqual(loadPrefs(file), { "rx-lang": "en" }, "a key the page no longer holds is dropped");
+});
+
+test("the shell reads the sleep threshold from the preference", () => {
+  assert.equal(pageSleepAfterMs({}), Infinity, "off until the person turns it on");
+  assert.equal(pageSleepAfterMs({ "rx-page-sleep": "on" }), PAGE_SLEEP_MS);
+  assert.equal(pageSleepAfterMs({ "rx-page-sleep": "garbage" }), Infinity);
 });
 
 const { setUnreadBadge } = require("../src/badge.js");
@@ -2367,6 +3293,109 @@ test("CUA embedded control stops the old service before admitting a fresh one", 
   assert.equal(fs.existsSync(owned.socket), false);
   assert.equal(fs.existsSync(owned.abortSocket), false);
 });
+
+test("CUA waits for socket permissions on initial launch and abort restart", { skip: process.platform === "win32" }, async (t) => {
+  const { spawn } = require("node:child_process");
+  const net = require("node:net");
+  const promises = require("node:fs/promises");
+  const { startEmbedded, metadata, stopProcess } = require("../src/cua");
+  const fake = path.join(path.dirname(require("node:url").fileURLToPath(import.meta.url)), "cua-service-fixture.js");
+  const children = [];
+  const observed = new Set();
+  const ready = new Set();
+  let owned;
+  t.after(async () => {
+    await owned?.stop();
+    for (const child of children) await stopProcess(child);
+  });
+  const lstat = promises.lstat;
+  t.mock.method(promises, "lstat", async (...args) => {
+    const current = await lstat(...args);
+    if (path.basename(args[0]) === "driver.sock" && (current.mode & 0o777) !== 0o600) {
+      const child = children.at(-1);
+      if (!observed.has(child.pid)) {
+        observed.add(child.pid);
+        child.send("secure");
+      }
+    } else if (path.basename(args[0]) === "driver.sock") {
+      ready.add(children.at(-1).pid);
+    }
+    return current;
+  });
+  const connect = net.createConnection;
+  t.mock.method(net, "createConnection", (...args) => {
+    if (path.basename(args[0]) === "driver.sock") assert.ok(ready.has(children.at(-1).pid), "metadata was requested before private permissions were observed");
+    return connect(...args);
+  });
+  owned = await startEmbedded(process.execPath, cuaContract, () => {}, (_exe, args, options) => {
+    const child = spawn(process.execPath, [fake, ...args, "--defer-permissions"], { ...options, stdio: [...options.stdio, "ipc"] });
+    children.push(child);
+    return child;
+  });
+  const before = await metadata(owned.socket);
+  const reply = await new Promise((resolve, reject) => {
+    const peer = net.createConnection(owned.abortSocket);
+    let text = "";
+    peer.once("error", reject);
+    peer.on("connect", () => peer.write('{"op":"abort"}\n'));
+    peer.on("data", bytes => { text += bytes; if (text.includes("\n")) { peer.destroy(); resolve(JSON.parse(text)); } });
+  });
+  assert.equal(reply.ok, true);
+  const after = await metadata(owned.socket);
+  assert.notEqual(after.result.pid, before.result.pid);
+  assert.deepEqual([...observed], [before.result.pid, after.result.pid]);
+  assert.equal((await lstat(owned.socket)).mode & 0o777, 0o600);
+  assert.throws(() => process.kill(before.result.pid, 0));
+});
+
+test("CUA permission readiness remains bounded without connecting to a non-private socket", { skip: process.platform === "win32" }, async (t) => {
+  const { spawn } = require("node:child_process");
+  const promises = require("node:fs/promises");
+  const { startEmbedded, stopProcess } = require("../src/cua");
+  const fake = path.join(path.dirname(require("node:url").fileURLToPath(import.meta.url)), "cua-service-fixture.js");
+  let child;
+  t.after(async () => { if (child) await stopProcess(child); });
+  const now = Date.now();
+  let expired = false;
+  t.mock.method(Date, "now", () => now + (expired ? 10001 : 0));
+  const lstat = promises.lstat;
+  t.mock.method(promises, "lstat", async (...args) => {
+    const current = await lstat(...args);
+    if (path.basename(args[0]) === "driver.sock" && (current.mode & 0o777) !== 0o600) expired = true;
+    return current;
+  });
+  await assert.rejects(startEmbedded(process.execPath, cuaContract, () => {}, (_exe, args, options) => {
+    child = spawn(process.execPath, [fake, ...args, "--defer-permissions"], options);
+    return child;
+  }), /Embedded CUA failed readiness/);
+  assert.equal(expired, true);
+  assert.equal(child.exitCode, 0);
+});
+
+for (const kind of ["file", "symlink"]) {
+  test(`CUA readiness rejects a ${kind} instead of waiting for permissions`, { skip: process.platform === "win32" }, async (t) => {
+    const { spawn } = require("node:child_process");
+    const { startEmbedded, stopProcess } = require("../src/cua");
+    let child, socket;
+    t.after(async () => {
+      if (child) await stopProcess(child);
+      if (socket) fs.rmSync(path.dirname(socket), { recursive: true, force: true });
+    });
+    const script = `
+      const fs = require("node:fs");
+      const socket = process.argv[1];
+      if (process.argv[2] === "symlink") fs.symlinkSync("missing-target", socket);
+      else fs.writeFileSync(socket, "", { mode: 0o600 });
+      process.stdin.resume();
+      process.stdin.on("end", () => process.exit(0));`;
+    await assert.rejects(startEmbedded(process.execPath, cuaContract, () => {}, (_exe, args, options) => {
+      socket = args[args.indexOf("--socket") + 1];
+      child = spawn(process.execPath, ["-e", script, socket, kind], options);
+      return child;
+    }), /Invalid private CUA socket/);
+    assert.equal(child.exitCode, 0);
+  });
+}
 
 
 test("CUA repeated quit waits for owned driver cleanup", async () => {
@@ -2758,4 +3787,164 @@ test("a window that fails to raise is given its opacity and mouse back", async (
   win.showInactive = () => { throw new Error("no window"); };
   await assert.rejects(wakeOf(win).run(async () => {}), /no window/);
   assert.deepEqual(calls.slice(-3), ["ignore false", "opacity 1", "minimize"]);
+});
+
+const { processMemoryRows, processMemoryHandler } = require("../src/procmem.js");
+
+test("the shell's process memory is only a fixed type and two whole numbers per process", () => {
+  const metrics = [
+    { pid: 4740, type: "Tab", name: "C:\\Users\\someone\\x", cmd: "--user-data-dir=/home/someone", memory: { workingSetSize: 3992908, privateBytes: 3900000, peakWorkingSetSize: 9 } },
+    { pid: 11, type: "Browser", memory: { workingSetSize: 120000, privateBytes: 90000 } },
+    { pid: 12, type: "GPU", memory: { workingSetSize: 76000 } },
+    { pid: 13, type: "Utility", memory: { workingSetSize: 6000, privateBytes: 5000 } },
+    { pid: 14, type: "Zygote", memory: { workingSetSize: 1000, privateBytes: 900 } },
+    { pid: 15, type: "Tab", memory: { workingSetSize: Number.NaN, privateBytes: -4 } },
+  ];
+  const rows = processMemoryRows(metrics);
+  assert.deepEqual(rows, [
+    { process: "renderer", workingSetKB: 3992908, privateKB: 3900000 },
+    { process: "browser", workingSetKB: 120000, privateKB: 90000 },
+    { process: "gpu", workingSetKB: 76000, privateKB: 0 },
+    { process: "utility", workingSetKB: 6000, privateKB: 5000 },
+    { process: "utility", workingSetKB: 1000, privateKB: 900 },
+    { process: "renderer", workingSetKB: 0, privateKB: 0 },
+  ]);
+  assert.ok(rows.every((r) => Object.keys(r).sort().join() === "privateKB,process,workingSetKB"));
+  assert.doesNotMatch(JSON.stringify(rows), /Users|pid|user-data|cmd/i);
+});
+
+test("the shell reports at most eleven processes, since the kernel adds its own row to a dozen", () => {
+  const many = Array.from({ length: 30 }, (_, i) => ({ pid: i, type: "Utility", memory: { workingSetSize: 1, privateBytes: 1 } }));
+  assert.equal(processMemoryRows(many).length, 11);
+});
+
+test("only the app's own window is answered, and nothing is read from the asker", () => {
+  const app = { getAppMetrics: () => [{ type: "Tab", memory: { workingSetSize: 5, privateBytes: 4 } }] };
+  assert.deepEqual(processMemoryHandler(app, () => true)({}), [{ process: "renderer", workingSetKB: 5, privateKB: 4 }]);
+  assert.deepEqual(processMemoryHandler(app, () => null)({}), []);
+  assert.deepEqual(processMemoryHandler({ getAppMetrics: () => { throw new Error("x"); } }, () => true)({}), []);
+});
+
+test("a pick arms the page, answers what it reports, and a page that cannot answer is cancelled", async () => {
+  const Module = require("node:module");
+  const load = Module._load;
+  Module._load = function (request, ...rest) {
+    if (request === "electron") return { WebContentsView: class {}, session: { fromPartition: () => ({}) } };
+    return load.call(this, request, ...rest);
+  };
+  let BrowserViews;
+  try {
+    ({ BrowserViews } = require("../src/browserviews.js"));
+  } finally {
+    Module._load = load;
+  }
+  const win = {
+    on() {},
+    isDestroyed: () => false,
+    isFocused: () => false,
+    webContents: Object.assign(new EventEmitter(), { isFocused: () => false }),
+    getContentBounds: () => ({ width: 1200, height: 800 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const views = new BrowserViews({ win, kernelOrigin: "http://127.0.0.1:1" });
+  const element = { tagName: "img", selector: "main > img", rect: { x: 1, y: 2, width: 3, height: 4 } };
+  const armed = [];
+  const recheck = [];
+  const contents = {
+    isDestroyed: () => false,
+    executeJavaScript: async (code) => {
+      armed.push(code);
+      return { cancelled: false, element };
+    },
+    executeJavaScriptInIsolatedWorld: async (_worldId, scripts) => {
+      recheck.push(scripts[0].code);
+      return "img";
+    },
+  };
+  const shots = [];
+  contents.capturePage = async (at) => {
+    shots.push(at);
+    return { isEmpty: () => true, toDataURL: () => "data:image/png;base64,x" };
+  };
+  views.entries.set("t1", { targetId: "t1", view: { webContents: contents, getBounds: () => ({ width: 200, height: 200 }) } });
+  // Picking only reaches the page that is on screen.
+  views.shown = "t1";
+
+  assert.deepEqual(await views.pick("t1"), { cancelled: false, element });
+  assert.match(armed[0], /__reasonixElementPicker/, "the page is armed with the picker's own script");
+  assert.match(recheck[0], /main > img/, "the shell re-finds the selector in its own world");
+  assert.equal(await views.cancelPick("t1"), true);
+  assert.match(armed[1], /picker\.stop\(\)/, "cancelling disarms the page");
+  assert.deepEqual(await views.pick("gone"), { cancelled: true, reason: "gone" }, "a page that is not there picks nothing");
+  assert.equal(await views.cancelPick("gone"), false);
+
+  // A page that navigated out from under the pick, and one that answered
+  // something that is not an element, both say why rather than "nothing".
+  contents.executeJavaScript = async () => {
+    throw new Error("the page went away");
+  };
+  assert.deepEqual(await views.pick("t1"), { cancelled: true, reason: "navigation" });
+  contents.executeJavaScript = async () => "not an answer";
+  assert.deepEqual(await views.pick("t1"), { cancelled: true, reason: "gone" });
+
+  // The page wrote the answer: the shell keeps known fields, clips them, and
+  // treats a shape it cannot read as gone.
+  contents.executeJavaScript = async () => ({
+    cancelled: false,
+    element: {
+      tagName: "img",
+      selector: "main > img",
+      text: "x".repeat(10_000),
+      extra: "drop me",
+      rect: { x: "nope", y: 2, width: 3, height: 4 },
+      attributes: { id: "a", bad: 5 },
+    },
+  });
+  contents.executeJavaScriptInIsolatedWorld = async () => "img";
+  const bounded = await views.pick("t1");
+  assert.equal(bounded.element.text.length, 4000, "an oversized string is clipped");
+  assert.equal("extra" in bounded.element, false, "an unknown field is dropped");
+  assert.equal("rect" in bounded.element, false, "a rect that is not numbers is dropped");
+  assert.deepEqual(bounded.element.attributes, { id: "a" }, "a non-string attribute is dropped");
+  contents.executeJavaScript = async () => ({
+    cancelled: false,
+    element: { tagName: "img", selector: "main > img", attributes: { ["k".repeat(600)]: "v" } },
+  });
+  const longKey = await views.pick("t1");
+  assert.equal(Object.keys(longKey.element.attributes)[0].length, 500, "an oversized attribute key is clipped like its value");
+  contents.executeJavaScript = async () => ({ cancelled: false, element: { tagName: "img" } });
+  assert.deepEqual(await views.pick("t1"), { cancelled: true, reason: "gone" }, "an element without a selector is gone");
+
+  // A label with a quote and a newline still produces a script that parses.
+  contents.executeJavaScript = async (code) => {
+    armed.push(code);
+    return { cancelled: true, reason: "escape" };
+  };
+  await views.pick("t1", { color: 'a"b\nc' });
+  assert.doesNotThrow(() => new Function(armed[armed.length - 1]), "the label is embedded as JSON");
+
+  // A rect the page wrote is clamped to the view or dropped entirely.
+  for (const [bad, why] of [
+    [{ x: -1, y: 0, width: 10, height: 10 }, "a negative origin is kept and clamped"],
+    [{ x: NaN, y: 0, width: 10, height: 10 }, "a NaN rect is dropped"],
+    [{ x: Infinity, y: 0, width: 10, height: 10 }, "an infinite rect is dropped"],
+  ]) {
+    contents.executeJavaScript = async () => ({ cancelled: false, element: { tagName: "img", selector: "main > img", rect: bad } });
+    const picked = await views.pick("t1");
+    if (Number.isFinite(bad.x) && bad.x < 0) {
+      assert.equal(picked.element.rect.x, -1, why);
+      assert.deepEqual(shots[shots.length - 1], { x: 0, y: 0, width: 10, height: 10 }, "the origin is clamped to the view");
+    } else {
+      assert.equal("rect" in picked.element, false, why);
+      assert.equal("shot" in picked, false, "no picture is taken for a rect that is not numbers");
+    }
+  }
+});
+
+test("the installer's by-name fallback for a process it cannot read the path of never names the shared computer-use driver", () => {
+  const nsh = fs.readFileSync(new URL("../assets/installer.nsh", import.meta.url), "utf8");
+  const listed = /\$\$names = @\(([^)]*)\)/.exec(nsh)?.[1] ?? "";
+  assert.ok(listed.includes("${APP_EXECUTABLE_FILENAME}"), "the app's own executable is matched by name");
+  assert.ok(listed.includes("reasonix-studio-host.exe"), "the shell's own host is matched by name");
+  assert.ok(!listed.includes("cua-driver.exe"), "other computer-use apps ship the same driver name, so a path-less one is not ours");
 });

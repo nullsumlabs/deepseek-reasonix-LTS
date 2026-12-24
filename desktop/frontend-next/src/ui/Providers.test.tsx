@@ -170,3 +170,28 @@ it("saving the name it already has sends nothing", async () => {
   expect(port.renameProvider).not.toHaveBeenCalled();
   expect(screen.queryByRole("textbox", { name: /重命名/ })).toBeNull();
 });
+
+const at = (name: string, baseUrl: string, keyEnv = "SHARED_KEY"): ProviderEntry => ({ ...entry(name, baseUrl), keyEnv });
+
+it("two ports on one host are two services in the list", async () => {
+  draw([at("local", "http://127.0.0.1:8756/v1"), at("local-2", "http://127.0.0.1:8788/v1")]);
+  await screen.findAllByText("127.0.0.1:8756");
+  expect(rows()).toHaveLength(2);
+  expect(screen.getAllByText("127.0.0.1:8788").length).toBeGreaterThan(0);
+});
+
+it("two entries at the very same address both stay in the list", async () => {
+  draw([at("first", "http://127.0.0.1:8756/v1"), at("second", "http://127.0.0.1:8756/v1")]);
+  await screen.findAllByText("127.0.0.1:8756");
+  expect(rows()).toHaveLength(2);
+});
+
+it("draws a declared vendor's mark on a service row and a service icon where nothing is declared", async () => {
+  draw([{ ...entry("router", "https://router.example"), mark: "openrouter" }, entry("mine", "https://mine.example")]);
+  await screen.findAllByText("mine.example");
+  const [router, mine] = rows();
+  expect(router.querySelector('.vendor-mark[data-mark="openrouter"]')).toBeTruthy();
+  expect(mine.querySelector(".vendor-mark")).toBeNull();
+  expect(mine.querySelector(".mi-mono .lucide-server")).not.toBeNull();
+  expect(mine.querySelector(".mi-mono")?.textContent).toBe("");
+});

@@ -3,6 +3,18 @@ import { describe, expect, it, vi } from "vitest";
 import { SseHub } from "./hub";
 import { HttpError } from "./port";
 
+it("uploads native archives as opaque bodies to the owning host route", async () => {
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ path: "imported" }) });
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const file = new File(["{ not parsed here"], "session.json");
+    await new SseHub().importNativeSession(file, "/folder with space");
+    expect(fetch).toHaveBeenCalledWith("/tree/sessions/import-native?workspace=%2Ffolder+with+space",
+      expect.objectContaining({ method: "POST", body: file,
+        headers: { "content-type": "application/json" }, credentials: "same-origin" }));
+  } finally { vi.unstubAllGlobals(); }
+});
+
 function answer(status: number, body: string) {
   vi.stubGlobal("fetch", async () => ({
     ok: false,
@@ -22,14 +34,35 @@ it("keeps local project moves and host-qualified pin/archive calls on their owni
     await hub.pinSession("/same/session.jsonl", false, "gpu box");
     await hub.archiveSession("/same/session.jsonl", true);
     await hub.archiveSession("/same/session.jsonl", false, "gpu box");
+    await hub.markSessionRead("/same/session.jsonl");
+    await hub.markSessionRead("/same/session.jsonl", "gpu box");
     await hub.moveSessionTo("/same/session.jsonl", "/other-project");
     expect(fetch.mock.calls.map(([path, init]) => [path, JSON.parse(init.body)])).toEqual([
       ["/tree/sessions/pin", { path: "/same/session.jsonl", pinned: true }],
       ["/remotes/gpu%20box/sessions/pin", { path: "/same/session.jsonl", pinned: false }],
       ["/tree/sessions/archive", { path: "/same/session.jsonl", archived: true }],
       ["/remotes/gpu%20box/sessions/archive", { path: "/same/session.jsonl", archived: false }],
+      ["/tree/sessions/viewed", { path: "/same/session.jsonl" }],
+      ["/remotes/gpu%20box/sessions/viewed", { path: "/same/session.jsonl" }],
       ["/tree/sessions/move-to", { path: "/same/session.jsonl", target: "/other-project" }],
     ]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("carries the same global recent-page query to local and remote tree owners", async () => {
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => [] });
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const hub = new SseHub();
+    const window = { order: "recent" as const, scope: "active" as const, offset: 350, limit: 50, hideLegacy: true, q: "release plan" };
+    await hub.tree(window);
+    await hub.remoteTree("gpu box", window);
+    const paths = fetch.mock.calls.map(([path]) => new URL(path, "http://localhost"));
+    expect(paths[0].pathname).toBe("/tree");
+    expect(paths[1].pathname).toBe("/remotes/gpu%20box/tree");
+    for (const path of paths) {
+      expect(Object.fromEntries(path.searchParams)).toMatchObject({ order: "recent", scope: "active", offset: "350", limit: "50", hideLegacy: "1", q: "release plan" });
+    }
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -83,6 +116,20 @@ function jsonAnswer(status: number, body: unknown) {
     headers: new Map([["content-type", "application/json"]]),
   };
 }
+
+it("serializes the remote composition choice at the HTTP request boundary", async () => {
+  const fetch = vi.fn(async () => jsonAnswer(200, { id: "remote", root: "/project", host: "gpu", base: "/runtime/remote", name: "Remote" }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const hub = new SseHub();
+    for (const agentComposition of ["builtin:minimal", "builtin:general", undefined]) {
+      await hub.openRemote({ host: "gpu", workspace: "/project", agentComposition });
+      const [url, init] = fetch.mock.lastCall as unknown as [string, RequestInit];
+      expect(url).toBe("/remotes/open");
+      expect(JSON.parse(init.body as string)).toEqual({ host: "gpu", workspace: "/project", sessionPath: "", ...(agentComposition ? { agentComposition } : {}) });
+    }
+  } finally { vi.unstubAllGlobals(); }
+});
 
 describe("host capabilities", () => {
   it("does not ask a kernel picker the capability probe says is absent", async () => {

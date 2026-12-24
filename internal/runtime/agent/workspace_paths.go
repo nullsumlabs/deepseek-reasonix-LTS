@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reasonix/internal/contract/event"
 	"reasonix/internal/contract/tool"
 	"reasonix/internal/runtime/writeclaim"
@@ -37,6 +39,9 @@ func workspaceLeaseConflictScope(err error) *event.WorkspaceLease {
 }
 
 func workspaceLeaseRefusalCode(err error) string {
+	if errors.Is(err, workspacelease.ErrClaimTimeout) {
+		return workspacelease.CodeClaimTimeout
+	}
 	if errors.Is(err, workspacelease.ErrConflict) {
 		return workspacelease.CodeWriteConflict
 	}
@@ -52,4 +57,24 @@ func (a *Agent) parentToolWriteReservation(writer tool.Tool, args json.RawMessag
 		return parentResolvedWriteReservation(a.writeWorkspaceRoot, paths)
 	}
 	return parentWriteReservation(a.writeWorkspaceRoot, writer.Name(), args)
+}
+
+// holdWorkspaceLease provisionally claims paths before local preparation.
+// Only entry into writing hooks or execution retains them for the run.
+func (a *Agent) holdWorkspaceLease(ctx context.Context, plan *toolCallPlan) (context.Context, toolOutcome, bool) {
+	if !plan.mutates || a.svc.workspaceLease == nil {
+		return ctx, toolOutcome{}, false
+	}
+	heldCtx, preparation, err := a.svc.workspaceLease.PreparePaths(ctx, a.workspaceWritePaths(plan))
+	if err != nil {
+		return ctx, toolOutcome{
+			output:         fmt.Sprintf("blocked: %v", err),
+			blocked:        true,
+			errMsg:         "blocked: workspace write lease unavailable",
+			refusalCode:    workspaceLeaseRefusalCode(err),
+			workspaceLease: workspaceLeaseConflictScope(err),
+		}, true
+	}
+	plan.leasePreparation = preparation
+	return heldCtx, toolOutcome{}, false
 }

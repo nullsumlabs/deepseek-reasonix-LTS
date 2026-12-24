@@ -1,23 +1,62 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import "./testkit";
 import { Composer } from "./Composer";
 import { MockPort } from "../port/mock";
+import { SsePort } from "../port/sse";
+import { host } from "../port/host";
 import { DeliveryError, HttpError } from "../port/port";
 import type { AgentPort, ApprovalMode, Attachment, Completion, ModelEntry, Preset, SessionStatus, WorkspaceGit } from "../port/port";
 import { draftKey } from "./drafts";
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); });
 
-it("labels the active model with its alias while keeping the raw reference in details", async () => {
-  const port = new MockPort();
-  vi.spyOn(port, "models").mockResolvedValue([
-    { ref: "relay/vendor/long-v1", provider: "relay", model: "vendor/long-v1", modelAlias: "Short" },
-  ]);
-  draw({ port, st: status({ modelRef: "relay/vendor/long-v1" }) });
-  const trigger = await screen.findByRole("button", { name: /Short/ });
-  expect(trigger.title).toBe("relay/vendor/long-v1");
+describe("composer model tooltip", () => {
+  const models: ModelEntry[] = [
+    { ref: "relay/vendor/long-v1", provider: "relay", model: "vendor/long-v1", vendor: "relay.example", displayName: " My relay ", modelAlias: " Short " },
+    { ref: "other/plain-v2", provider: "other", model: "plain-v2", displayName: "Other account" },
+  ];
+
+  it("shows account and model aliases without replacing the selection reference", async () => {
+    const port = new MockPort();
+    vi.spyOn(port, "models").mockResolvedValue(models);
+    const pending = deferred<void>();
+    const pick = vi.spyOn(port, "setModel").mockReturnValue(pending.promise);
+    draw({ port, st: status({ modelRef: models[0].ref }), running: true });
+    const trigger = await screen.findByRole("button", { name: /Short/ });
+    await userEvent.setup().hover(trigger);
+    expect(trigger.title).toBe("My relay / Short");
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: /plain-v2/ }));
+    await waitFor(() => expect(pick).toHaveBeenCalledWith("other/plain-v2"));
+    expect(trigger.title).toBe("My relay / Short");
+    expect(trigger.hasAttribute("data-pending")).toBe(true);
+    await act(async () => pending.resolve());
+  });
+
+  it("refreshes aliases after settings and follows the active provider and model", async () => {
+    const port = new MockPort();
+    const load = vi.spyOn(port, "models").mockResolvedValue(models);
+    const props = { port, running: false, onSubmit: vi.fn(async () => true), onChanged: vi.fn(), onError: vi.fn() };
+    const view = render(<Composer {...props} status={status({ modelRef: models[0].ref })} />);
+    expect((await screen.findByRole("button", { name: /Short/ })).title).toBe("My relay / Short");
+    load.mockResolvedValue([{ ...models[0], displayName: "Renamed account", modelAlias: "Renamed model" }, models[1]]);
+    view.rerender(<Composer {...props} pulse={1} status={status({ modelRef: models[0].ref })} />);
+    expect((await screen.findByRole("button", { name: /Renamed model/ })).title).toBe("Renamed account / Renamed model");
+    view.rerender(<Composer {...props} pulse={1} status={status({ modelRef: models[1].ref })} />);
+    expect(screen.getByRole("button", { name: /plain-v2/ }).title).toBe("Other account / plain-v2");
+    view.rerender(<Composer {...props} pulse={1} status={status({ modelRef: "missing/vendor/model" })} />);
+    expect(screen.getByRole("button", { name: /^vendor\/model/ }).title).toMatch(/^missing\/vendor\/model/);
+  });
+
+  it("uses canonical provider naming when aliases are blank", async () => {
+    const port = new MockPort();
+    vi.spyOn(port, "models").mockResolvedValue([{ ref: "local/model", provider: "Local account", model: "model", displayName: " ", modelAlias: " " }]);
+    draw({ port, st: status({ modelRef: "local/model" }) });
+    expect((await screen.findByRole("button", { name: /^model/ })).title).toBe("Local account / model");
+  });
 });
 
 // The workspace's git answer, the way /workspace/git words it. Tests that name
@@ -57,7 +96,7 @@ function touchPointer() {
 }
 
 function draw(
-  over: { running?: boolean; onSubmit?: (text: string) => Promise<boolean>; port?: MockPort; st?: SessionStatus; changeCount?: number; host?: string; git?: WorkspaceGit | null; onTreeChanged?: () => void } = {},
+  over: { running?: boolean; onSubmit?: (text: string) => Promise<boolean | "shell_unavailable">; port?: MockPort; st?: SessionStatus; changeCount?: number; host?: string; git?: WorkspaceGit | null; onTreeChanged?: () => void } = {},
 ) {
   const port = over.port ?? new MockPort();
   const onSubmit = over.onSubmit ?? vi.fn(async () => true);
@@ -140,6 +179,22 @@ describe("composer submission", () => {
     await waitFor(() => expect(box.value).toBe("保留这份草稿"));
     expect(box.selectionStart).toBe(3);
     expect(document.activeElement).toBe(box);
+  });
+
+  it("leaves a command this connection will never run selected, so the next message replaces it and goes", async () => {
+    const onSubmit = vi.fn(async (text: string): Promise<boolean | "shell_unavailable"> => (text.startsWith("!") ? "shell_unavailable" : true));
+    const { box } = draw({ onSubmit });
+    fireEvent.change(box, { target: { value: "!ls -la" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith("!ls -la"));
+    await waitFor(() => expect(box.value).toBe("!ls -la"));
+    await waitFor(() => expect([box.selectionStart, box.selectionEnd]).toEqual([0, 7]));
+    const user = userEvent.setup();
+    await user.keyboard("你好");
+    expect(box.value).toBe("你好");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith("你好"));
+    await waitFor(() => expect(box.value).toBe(""));
   });
 
   it("restores a folded long paste as a chip instead of flattening it", async () => {
@@ -287,26 +342,26 @@ describe("composer drafts", () => {
 });
 
 describe("composer run controls", () => {
-  it.each([false, true])("shows steering only with content during a live turn (pending ask: %s)", async (asking) => {
+  it.each([false, true])("enables steering only with content during a live turn (pending ask: %s)", async (asking) => {
     const port = new MockPort();
     const cancel = vi.spyOn(port, "cancel").mockResolvedValue();
     const onSubmit = vi.fn(async () => true);
     const { box } = draw({ port, running: true, onSubmit,
       st: status({ running: true, decisions: asking ? [{ id: "ask-1", kind: "ask" }] : [] }),
     });
-    expect(screen.queryByRole("button", { name: "插话" })).toBeNull();
+    expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "停下" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.change(box, { target: { value: "   " } });
-    expect(screen.queryByRole("button", { name: "插话" })).toBeNull();
+    expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(box, { target: { value: "Check" } });
     expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByRole("button", { name: "停下" })).toBeTruthy();
     fireEvent.change(box, { target: { value: "" } });
-    expect(screen.queryByRole("button", { name: "插话" })).toBeNull();
+    expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(box, { target: { value: "先检查日志", selectionStart: 5 } });
     fireEvent.click(screen.getByRole("button", { name: "插话" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith("先检查日志"));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "插话" })).toBeNull());
+    await waitFor(() => expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "停下" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
   });
@@ -349,7 +404,7 @@ describe("composer run controls", () => {
     expect((pending as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(pending);
     expect(cancel).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("button", { name: "插话" })).toBeNull();
+    expect((screen.getByRole("button", { name: "插话" }) as HTMLButtonElement).disabled).toBe(true);
     view.rerender(<Composer {...props} running={false} />);
     await waitFor(() => expect(screen.queryByRole("button", { name: "正在停止…" })).toBeNull());
   });
@@ -427,14 +482,13 @@ describe("composer menus", () => {
       onSubmit: async () => true, onChanged, onError: vi.fn() };
     const view = render(<Composer {...props} />);
     fireEvent.click(view.container.querySelector('button.model-picker')!);
-    await waitFor(() => expect(screen.getAllByRole("menuitem")).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByRole("menuitem").filter((el) => !el.closest(".menu-aside"))).toHaveLength(4));
     expect(screen.getAllByRole("menuitem")[0].getAttribute("data-value")).toBe("beta/third");
     expect(screen.getAllByRole("menuitem")[0].hasAttribute("data-on")).toBe(true);
     fireEvent.click(screen.getAllByRole("menuitem").find((el) => el.getAttribute("data-value") === "alpha/second")!);
     await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
     expect(setModel).toHaveBeenCalledExactlyOnceWith("alpha/second");
     view.rerender(<Composer {...props} status={status({ modelRef: "alpha/second" })} />);
-    fireEvent.click(view.container.querySelector('button.model-picker')!);
     expect(screen.getAllByRole("menuitem")[0].getAttribute("data-value")).toBe("alpha/second");
     expect(screen.getAllByRole("menuitem")[0].hasAttribute("data-on")).toBe(true);
     expect(screen.getAllByRole("menuitem").filter((el) => el.getAttribute("data-value") === "alpha/second")).toHaveLength(1);
@@ -653,6 +707,33 @@ describe("composer menus", () => {
 });
 
 describe("composer attachments", () => {
+  it.each(["application/pdf", ""])("stores a pasted native file as an attachment copy (%j)", async (mime) => {
+    const file = new File(["%PDF-1.7\nreport"], "海上航路规划调研报告.pdf", { type: mime });
+    const nativePath = `/private/chat-cache/${file.name}`;
+    vi.spyOn(host(), "pathsForFiles").mockImplementation((files) => files.flatMap((f) => f === file ? [nativePath] : []));
+    const saved = { path: ".reasonix/attachments/clipboard-report.pdf", ref: "@.reasonix/attachments/clipboard-report.pdf", image: false };
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => Response.json(
+      String(input).endsWith("/drop") ? [{ path: nativePath, ref: "@__reasonix_external_folder/cache/report.pdf", image: false }] : saved,
+    ));
+    const port = new MockPort();
+    const intake = new SsePort("", "r1");
+    vi.spyOn(port as AgentPort, "attach").mockImplementation((...args) => intake.attach(...args));
+    const { box, onSubmit } = draw({ port });
+
+    fireEvent.paste(box, { clipboardData: { files: [file], getData: () => "" } });
+    await waitFor(() => expect(fetched).toHaveBeenCalledWith(expect.stringContaining("/attachments/upload?"), expect.objectContaining({
+      body: expect.objectContaining({ size: file.size, type: mime }),
+      headers: { "content-type": "application/octet-stream" },
+    })));
+    expect(fetched).toHaveBeenCalledOnce();
+    const query = new URL(String(fetched.mock.calls[0][0]), "http://localhost").searchParams;
+    expect(query.get("name")).toBe(file.name);
+    expect(query.get("mime")).toBe(mime);
+    await waitFor(() => expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledExactlyOnceWith(saved.ref));
+  });
+
   it("cancels an upload when its attachment is removed", async () => {
     const port = new MockPort();
     let signal: AbortSignal | undefined;
@@ -738,7 +819,7 @@ it("keeps every segment after the provider in a namespaced model id", async () =
 describe("the effort ladder follows the source", () => {
   const relay = (efforts?: string[]): ModelEntry[] => [{ ref: "relay/model-x", provider: "relay", model: "model-x", efforts }];
   const onRelay = status({ modelRef: "relay/model-x" });
-  const trigger = (c: HTMLElement) => c.querySelector(".studio-effort-picker") as HTMLElement;
+  const trigger = (c: HTMLElement) => c.querySelector(".model-picker") as HTMLElement;
 
   it("re-reads the ladder when settings report a change", async () => {
     const port = new MockPort();
@@ -771,8 +852,8 @@ describe("a model mode switch", () => {
   const open = async (st: SessionStatus, port = new MockPort()) => {
     vi.spyOn(port, "models").mockResolvedValue(gpt);
     const view = draw({ port, st });
-    await waitFor(() => expect(view.container.querySelector(".studio-effort-picker")?.textContent).not.toContain("未声明"));
-    fireEvent.click(view.container.querySelector(".studio-effort-picker") as HTMLElement);
+    await waitFor(() => expect(view.container.querySelector(".model-picker")?.textContent).not.toContain("未声明"));
+    fireEvent.click(view.container.querySelector(".model-picker") as HTMLElement);
     return { ...view, port };
   };
 
@@ -797,7 +878,7 @@ describe("a model mode switch", () => {
     const port = new MockPort();
     const set = vi.spyOn(port, "setModelMode");
     const { container } = await open(status({ modelRef: "openai/gpt-5.6-sol", modes: pro(true) }), port);
-    expect(container.querySelector(".studio-effort-picker")?.textContent).toContain("Pro 模式");
+    expect(container.querySelector(".model-picker")?.textContent).toContain("Pro 模式");
     const row = screen.getByRole("menuitemcheckbox");
     expect(row.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(row);
@@ -897,5 +978,46 @@ describe("send shortcut preference", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getByText("Ctrl Enter 插话 · Enter 换行")).toBeTruthy();
+  });
+});
+
+describe("a command typed in full beside longer commands that share its name", () => {
+  const reload = { label: "/reload", insert: "/reload", kind: "command" } as const;
+  const reloadCmd = { label: "/reload-cmd", insert: "/reload-cmd", kind: "command" } as const;
+  const answer = (items: Completion["items"], typed?: Completion["items"][number]): Completion =>
+    ({ kind: "slash", from: 0, to: 7, query: "/reload", items, ...(typed && { typed }) }) as Completion;
+
+  it("lists the typed command first, so Enter sends it instead of completing the longer one", async () => {
+    const port = new MockPort();
+    vi.spyOn(port, "complete").mockResolvedValue(answer([reloadCmd], reload));
+    const { box, onSubmit } = draw({ port });
+    fireEvent.change(box, { target: { value: "/reload", selectionStart: 7 } });
+    const options = await screen.findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining("/reload"), expect.stringContaining("/reload-cmd")]);
+    expect(options[0].textContent).not.toContain("-cmd");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith("/reload"));
+    expect(box.value).not.toBe("/reload-cmd");
+  });
+
+  it("still completes the longer command once the person moves down to it", async () => {
+    const port = new MockPort();
+    vi.spyOn(port, "complete").mockResolvedValue(answer([reloadCmd], reload));
+    const { box, onSubmit } = draw({ port });
+    fireEvent.change(box, { target: { value: "/reload", selectionStart: 7 } });
+    await screen.findAllByRole("option");
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("/reload-cmd");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("opens no menu when the typed command has nothing longer beside it", async () => {
+    const port = new MockPort();
+    vi.spyOn(port, "complete").mockResolvedValue(answer([], reload));
+    const { box } = draw({ port });
+    fireEvent.change(box, { target: { value: "/reload", selectionStart: 7 } });
+    await act(async () => {});
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
 });

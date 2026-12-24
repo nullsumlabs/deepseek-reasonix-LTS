@@ -36,6 +36,7 @@ func renderProviderEntryAnnotated(b *strings.Builder, p ProviderEntry) {
 	}
 	renderProviderIdentity(b, p.APIKeyEnv, p.DisplayName)
 	renderModelAliases(b, p.ModelAliases)
+	renderHideModelPrefix(b, p)
 	if p.PresetID != "" {
 		fmt.Fprintf(b, "preset_id   = %q   # curated preset identity; settings UI uses it to avoid duplicate installs\n", p.PresetID)
 	}
@@ -59,6 +60,9 @@ func renderProviderEntryAnnotated(b *strings.Builder, p ProviderEntry) {
 	}
 	if p.BalanceURL != "" {
 		fmt.Fprintf(b, "balance_url = %q   # optional; wallet-balance endpoint shown in the status bar\n", p.BalanceURL)
+		if p.BalanceFormat != "" {
+			fmt.Fprintf(b, "balance_format = %q   # how that endpoint answers: deepseek | moonshot | openrouter; required unless the host is a vendor's own\n", p.BalanceFormat)
+		}
 	}
 	renderProviderEntryAnnotatedTuning(b, p)
 }
@@ -158,6 +162,7 @@ func renderProviderEntryPlain(b *strings.Builder, p ProviderEntry) {
 	}
 	renderProviderIdentity(b, p.APIKeyEnv, p.DisplayName)
 	renderModelAliases(b, p.ModelAliases)
+	renderHideModelPrefix(b, p)
 	if p.PresetID != "" {
 		fmt.Fprintf(b, "preset_id   = %q\n", p.PresetID)
 	}
@@ -181,6 +186,9 @@ func renderProviderEntryPlain(b *strings.Builder, p ProviderEntry) {
 	}
 	if p.BalanceURL != "" {
 		fmt.Fprintf(b, "balance_url = %q\n", p.BalanceURL)
+		if p.BalanceFormat != "" {
+			fmt.Fprintf(b, "balance_format = %q\n", p.BalanceFormat)
+		}
 	}
 	renderProviderEntryPlainTuning(b, p)
 }

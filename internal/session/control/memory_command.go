@@ -270,15 +270,16 @@ func RenderMemorySummary(set *memory.Set, now time.Time) string {
 	if set == nil {
 		return i18n.M.ListMemoryNone
 	}
-	facts, err := set.Store.ListAll()
+	report, err := set.Store.ListActive()
 	if err != nil {
 		return "memory: " + err.Error()
 	}
+	facts, unreadable := report.Facts, report.Unreadable
 	archives, err := set.Store.ListArchived()
 	if err != nil {
 		return "memory: " + err.Error()
 	}
-	if len(set.Docs) == 0 && len(facts) == 0 && len(archives) == 0 {
+	if len(set.Docs) == 0 && len(facts) == 0 && len(archives) == 0 && len(unreadable) == 0 {
 		return i18n.M.ListMemoryNone
 	}
 	if now.IsZero() {
@@ -316,11 +317,17 @@ func RenderMemorySummary(set *memory.Set, now time.Time) string {
 			}
 		}
 	}
+	if len(unreadable) > 0 {
+		b.WriteString("\nunreadable facts (present on disk, contents unknown)\n")
+		for _, unreadable := range unreadable {
+			fmt.Fprintf(&b, "  %s\n", unreadable.Error())
+		}
+	}
 	if len(archives) > 0 {
 		b.WriteByte('\n')
 		b.WriteString(renderMemoryArchives(set) + "\n")
 	}
-	if len(facts) > 0 || len(archives) > 0 {
+	if len(facts) > 0 || len(archives) > 0 || len(unreadable) > 0 {
 		for _, dir := range memoryStoreDirs(set.Store) {
 			fmt.Fprintf(&b, "  stored under %s\n", dir)
 		}
@@ -336,7 +343,7 @@ func RenderMemorySummary(set *memory.Set, now time.Time) string {
 }
 
 func renderMemoryRecall(recall memory.RecallResult) string {
-	if strings.TrimSpace(recall.Query) == "" && len(recall.Hits) == 0 && recall.SuppressionCode == "" {
+	if strings.TrimSpace(recall.Query) == "" && len(recall.Hits) == 0 && recall.SuppressionCode == "" && len(recall.Unreadable) == 0 {
 		return "last memory recall: none"
 	}
 	var b strings.Builder
@@ -348,6 +355,14 @@ func renderMemoryRecall(recall memory.RecallResult) string {
 		fmt.Fprintf(&b, " suppressed=%s", memoryOneLine(recall.Suppressed))
 	}
 	b.WriteByte('\n')
+	if len(recall.Unreadable) > 0 {
+		// An unreadable fact is reported here, never folded into "not found":
+		// this audit is where a reader checks what recall did with the pool.
+		fmt.Fprintf(&b, "  unreadable=%d\n", len(recall.Unreadable))
+		for _, unreadable := range recall.Unreadable {
+			fmt.Fprintf(&b, "    %s\n", unreadable.Error())
+		}
+	}
 	for _, hit := range recall.Hits {
 		fact := hit.Memory
 		fmt.Fprintf(&b, "  id=%s revision=%d scope=%s type=%s freshness=%s score=%.3f\n",
@@ -516,6 +531,9 @@ func (c *Controller) rememberProjectNote(note string) {
 }
 
 func (c *Controller) allowLowRiskRemember(args json.RawMessage) bool {
+	if c.asksBeforeRemembering() && !rememberTargetsExisting(args) {
+		return true
+	}
 	mem := c.Memory()
 	if mem != nil {
 		if assessment := memory.AssessRememberWrite(mem.Store, args); assessment.AutoAllow {
@@ -550,6 +568,10 @@ func (c *Controller) SaveMemory(m memory.Memory) (string, error) {
 // the manual counterpart to the model's `forget` tool.
 func (c *Controller) ForgetMemory(name string) error {
 	return c.memory.forget(name)
+}
+
+func (c *Controller) ConfirmMemory(name string) error {
+	return c.memory.confirm(name)
 }
 
 // QueueMemory implements memory.Queue: when the model runs the remember/forget
@@ -622,4 +644,13 @@ func ruleSubject(rule string) string {
 		return parsed.Tool
 	}
 	return parsed.Tool + " · " + strings.TrimSpace(parsed.Subject)
+}
+
+// rememberTargetsExisting reports whether a remember call names an existing
+// fact by id; only new facts are held as suggestions.
+func rememberTargetsExisting(args json.RawMessage) bool {
+	var in struct {
+		ID string `json:"id"`
+	}
+	return json.Unmarshal(args, &in) == nil && in.ID != ""
 }

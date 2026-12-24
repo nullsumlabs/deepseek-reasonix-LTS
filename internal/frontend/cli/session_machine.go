@@ -7,8 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reasonix/internal/state/sessionstore"
@@ -27,6 +29,12 @@ const (
 	machineSchemaVersion    = 1
 	machineIdentityKeyBytes = 32
 	machineIdentityKeyFile  = "machine-id.key"
+
+	// machineStateUnknown is what the machine surfaces report when the lease
+	// probe could not prove ownership. It is neither active nor idle: the
+	// evidence supports no claim either way, and the schema keeps state a
+	// string so consumers that ignore unknown values keep working.
+	machineStateUnknown = "unknown"
 )
 
 type machineSession struct {
@@ -106,6 +114,9 @@ func runSessionCommand(args []string, out io.Writer) int {
 	if !options.json {
 		return writeMachineError(out, command, "invalid_argument", "--json is required")
 	}
+	if code, message := checkMachineDir(options.dir, options.projectRoot); code != "" {
+		return writeMachineError(out, command, code, message)
+	}
 	options.dir = resolveMachineSessionDir(options.dir, options.projectRoot)
 	identityKey, err := loadMachineIdentityKey()
 	if err != nil {
@@ -140,6 +151,30 @@ func runSessionCommand(args []string, out io.Writer) int {
 		})
 	}
 	return writeMachineError(out, command, "session_not_found", "session was not found")
+}
+
+// An absent project remains readable through its retained session store.
+func checkMachineDir(dir, projectRoot string) (string, string) {
+	flag := "--dir"
+	if projectRoot != "" {
+		dir, flag = strings.TrimSpace(projectRoot), "--project-root"
+	}
+	if dir == "" {
+		return "", ""
+	}
+	info, err := os.Stat(dir)
+	if projectRoot != "" && errors.Is(err, fs.ErrNotExist) {
+		info, err = os.Stat(machineProjectSessionDir(projectRoot))
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "invalid_argument", flag + " does not exist"
+	case err != nil:
+		return "session_dir_unavailable", "session directory is unavailable"
+	case !info.IsDir():
+		return "invalid_argument", flag + " is not a directory"
+	}
+	return "", ""
 }
 
 func resolveMachineSessionDir(sessionDir, projectRoot string) string {
@@ -284,12 +319,20 @@ func machineSessions(dir string, identityKey []byte) ([]machineSession, error) {
 		}
 		meta, ok, _ := sessionstore.LoadBranchMeta(info.Path)
 		state := "idle"
-		if sessionstore.SessionLeaseHeld(info.Path) {
+		switch leaseErr := sessionstore.SessionLeaseOwnership(info.Path); {
+		case leaseErr == nil:
+			if ok && meta.InFlightTurn != nil {
+				state = "interrupted"
+			} else if info.Recovered {
+				state = "recovered"
+			}
+		case errors.Is(leaseErr, sessionstore.ErrSessionLeaseHeld):
 			state = "active"
-		} else if ok && meta.InFlightTurn != nil {
-			state = "interrupted"
-		} else if info.Recovered {
-			state = "recovered"
+		default:
+			// The probe could not prove the lease either way. Reporting active
+			// would claim a holder that was never observed; falling back to
+			// idle/interrupted would claim the opposite. Say unknown.
+			state = machineStateUnknown
 		}
 		scope := info.Scope
 		if scope == "" {

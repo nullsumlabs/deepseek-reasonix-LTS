@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"reasonix/internal/contract/config"
 	"reasonix/internal/platform/wsl"
@@ -135,6 +136,38 @@ func (h *Hub) removeRemoteHost(w http.ResponseWriter, r *http.Request) {
 		// Removing what is not there is the state the caller asked for, so it
 		// is not an error to report.
 		c.RemoveRemoteHost(name)
+		return nil, nil
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// placeRemoteHost puts a machine before another in the book, or last. The
+// sidebar lists machines in the book's order, so this is the one place that
+// order is set; naming the neighbour keeps it right when the sidebar hides some.
+func (h *Hub) placeRemoteHost(w http.ResponseWriter, r *http.Request) {
+	if h.opts.Remote == nil {
+		refuseNoRemote(w)
+		return
+	}
+	var body struct {
+		Before string `json:"before"`
+	}
+	if !decodeRemoteBody(w, r, &body) {
+		return
+	}
+	host, before := r.PathValue("host"), strings.TrimSpace(body.Before)
+	err := config.EditUserConfigWithCredentials(func(c *config.Config) ([]config.CredentialChange, error) {
+		if _, ok := c.RemoteHost(host); !ok {
+			return nil, unknownRemoteHost(host)
+		}
+		if _, ok := c.RemoteHost(before); before != "" && !ok {
+			return nil, unknownRemoteHost(before)
+		}
+		c.PlaceRemoteHost(host, before)
 		return nil, nil
 	})
 	if err != nil {
@@ -272,7 +305,11 @@ func (h *Hub) remoteTree(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	var tree json.RawMessage
-	if err := farRequest(r.Context(), ep, http.MethodGet, "/tree", nil, &tree); err != nil {
+	path := "/tree"
+	if r.URL.RawQuery != "" {
+		path += "?" + r.URL.RawQuery
+	}
+	if err := farRequest(r.Context(), ep, http.MethodGet, path, nil, &tree); err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
@@ -312,8 +349,13 @@ func (h *Hub) removeRemoteSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// remoteLinkLinger keeps a link taken for one request past its answer. The
+// tree, a delete and a flag change arrive in quick succession, and a link
+// dropped between them is re-dialled — on a stopped WSL distribution, booted.
+var remoteLinkLinger = 45 * time.Second
+
 // remoteLink is an endpoint on host: a pane's link when one is open, or one
-// taken for this request and handed back by release.
+// taken for this request and handed back by release after remoteLinkLinger.
 func (h *Hub) remoteLink(r *http.Request, host string) (RemoteEndpoint, func(), error) {
 	// Disabling a host must also refuse reads that could reuse an existing pane.
 	workspace, err := h.remoteHostWorkspace(host)
@@ -323,7 +365,17 @@ func (h *Hub) remoteLink(r *http.Request, host string) (RemoteEndpoint, func(), 
 	if ep, ok := h.remotePane(host, workspace); ok {
 		return ep, func() {}, nil
 	}
-	return h.opts.Remote.Attach(operationContext(r), host, workspace)
+	ep, release, err := h.opts.Remote.Attach(operationContext(r), host, workspace)
+	if err != nil {
+		return RemoteEndpoint{}, nil, err
+	}
+	return ep, func() {
+		if remoteLinkLinger <= 0 {
+			release()
+			return
+		}
+		time.AfterFunc(remoteLinkLinger, release)
+	}, nil
 }
 
 // remoteHostWorkspace resolves the user-held default before a link can be taken.

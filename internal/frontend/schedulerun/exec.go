@@ -24,8 +24,10 @@ import (
 	"reasonix/internal/contract/observe"
 	"reasonix/internal/contract/provider"
 	"reasonix/internal/contract/surface"
+	"reasonix/internal/contract/tool"
 	"reasonix/internal/frontend/clisession"
 	"reasonix/internal/runtime/schedrun"
+	"reasonix/internal/runtime/scheduler"
 	"reasonix/internal/session/control"
 	"reasonix/internal/state/schedule"
 )
@@ -180,6 +182,11 @@ func (r *scheduleRun) load(ctx context.Context) (code string) {
 	if r.sc.Confirmed.By != schedule.ConfirmedByHuman || r.sc.Confirmed.Digest != schedule.Digest(r.sc) {
 		return schedrun.CodeDigest
 	}
+	// Trust is the person's to withdraw: a project no longer on the trusted list
+	// is not read by a schedule that was confirmed while it was.
+	if _, ok := scheduler.Match(scheduler.Folders(""), r.sc.Target.Workspace); !ok {
+		return schedrun.CodeWorkspaceUntrust
+	}
 	return ""
 }
 
@@ -232,7 +239,7 @@ func (r *scheduleRun) execute(ctx context.Context, roots config.Roots, token str
 		effort = &e
 	}
 	if err := os.Chdir(ws); err != nil {
-		return failed(schedrun.CodeWorkspaceGone)
+		return failed(tool.CodeRootMissing)
 	}
 	ctrl, err := boot.Build(ctx, boot.Options{
 		Version:        "",
@@ -286,14 +293,14 @@ func (r *scheduleRun) workspace() (string, string) {
 	ws := filepath.Clean(r.sc.Target.Workspace)
 	info, err := os.Stat(ws)
 	if err != nil || !info.IsDir() {
-		return "", schedrun.CodeWorkspaceGone
+		return "", tool.CodeRootMissing
 	}
 	if r.sc.Grant.ReadOnlyBash {
 		return "", schedrun.CodeBuild
 	}
 	real, err := filepath.EvalSymlinks(ws)
 	if err != nil {
-		return "", schedrun.CodeWorkspaceGone
+		return "", tool.CodeRootMissing
 	}
 	for _, root := range r.sc.Grant.ReadRoots {
 		if rr, err := filepath.EvalSymlinks(root); err != nil || !sameDir(rr, real) {

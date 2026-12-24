@@ -34,6 +34,10 @@ export interface Completion {
   // here instead of leaving a fuzzy hit unexplained.
   query?: string;
   items: CompletionItem[];
+  // The command the line already spells in full. The kernel keeps it out of
+  // items, where accepting it would change nothing; a menu that has longer
+  // commands to offer lists it first so Enter still sends it.
+  typed?: CompletionItem;
 }
 
 export interface ModelPrice {
@@ -50,6 +54,12 @@ export interface ModelEntry {
   displayName?: string;
   model: string;
   modelAlias?: string;
+  // The vendor slug of the preset this provider came from; absent when none declared it.
+  mark?: string;
+  // The model as it reads with its entry's shared prefix left out; absent draws it as it is.
+  modelShort?: string;
+  // The service's own vendor slug; differs from mark on a relay, whose models are others'.
+  serviceMark?: string;
   kind?: string;
   active?: boolean;
   // Configured but outside the access list the person added, so a role cannot pick it.
@@ -118,8 +128,6 @@ export interface RoleOverride {
 export interface CompactionSettings {
   // The stored value, not the resolved one: 0 means the default, negative
   // means off, and a caller that cannot tell those apart cannot offer them.
-  soft_limit_tokens: number;
-  default_soft_limit: number;
   ratio: number;
   // Zero when nobody declared a window, which is also what turns automatic
   // maintenance off entirely.

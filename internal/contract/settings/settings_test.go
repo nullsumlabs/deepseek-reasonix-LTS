@@ -61,9 +61,9 @@ func TestBoundaryKeysAreGuarded(t *testing.T) {
 		}
 	}
 	for _, id := range []string{
-		"desktop.default_tool_approval_mode", "agent.plan_approval", "agent.host_verification", "agent.subagent_claims",
+		"desktop.default_tool_approval_mode", "agent.plan_approval", "agent.subagent_claims",
 		"agent.max_steps", "agent.max_subagent_depth", "agent.max_subagent_concurrency", "agent.max_parallel_writers",
-		"agent.task_token_budget", "agent.guardian_model", "agent.system_prompt", "agent.screen_external_content",
+		"agent.guardian_model", "agent.system_prompt", "agent.screen_external_content",
 		"tools.shell.path", "tools.enabled", "statusline.command", "skills.paths", "providers", "plugins",
 		"peers.release_projects", "serve.token", "serve.auth_mode", "secrets.protect_sensitive_files", "storage", "attachments.max_stream_bytes",
 	} {
@@ -279,5 +279,15 @@ func TestTheDesktopScreenTableNamesOnlyDeclaredSettings(t *testing.T) {
 		if _, ok := Lookup(m[1]); !ok {
 			t.Errorf("settingScreens.ts names %q, which no declaration has", m[1])
 		}
+	}
+}
+
+func TestSkippingTheOpenFoldersCardIsNeverTheModelsToWrite(t *testing.T) {
+	e, ok := Lookup("peers.open_nested")
+	if !ok {
+		t.Fatal("peers.open_nested is not declared")
+	}
+	if e.Class != Guarded {
+		t.Fatalf("class = %v, want Guarded: a setting that removes a trust card must not be written on the model's say-so", e.Class)
 	}
 }

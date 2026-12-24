@@ -144,10 +144,25 @@ func (r *Recorder) Emit(e event.Event) {
 	if r != nil && r.writer != nil && e.Kind == event.Usage {
 		r.recordUsage(e)
 	} else if r != nil && r.writer != nil && e.Kind == event.GuardianAssessment && e.Guardian.Usage != nil {
-		r.recordProviderUsage(e.ModelRef, e.Guardian.Usage, nil, "")
+		r.recordGuardianUsage(e)
 	} else if r != nil && r.writer != nil && e.Kind == event.TurnDone {
 		r.recordTurn()
 	}
+}
+
+// recordGuardianUsage prices a review once, on the same terms as a turn call.
+// The CostQuoteSink quotes it in production; an emitter that bypasses the sink
+// still gets an explicit quote here (nil Pricing yields an incomplete quote, so
+// the row says "no price", never "free").
+func (r *Recorder) recordGuardianUsage(e event.Event) {
+	quote := e.Guardian.CostQuote
+	if quote == nil {
+		quote = event.EnsureCostQuote(event.Event{
+			Kind: event.Usage, ModelRef: e.ModelRef, Source: e.Source,
+			UsageSource: e.UsageSource, Usage: e.Guardian.Usage, Pricing: e.Guardian.Pricing,
+		}, nil)
+	}
+	r.recordProviderUsage(e.ModelRef, e.Guardian.Usage, quote, e.UsageSource)
 }
 
 // RecordTurnCompletion records synchronous controller runs that deliberately do
@@ -212,18 +227,26 @@ func (r *Recorder) recordProviderUsage(modelRef string, usage *provider.Usage, q
 	}
 	// Recording is best-effort: a stats file failure (disk full, permissions)
 	// must never interrupt the event stream, matching telemetry's append idiom.
+
+	// Estimated is the provenance only the executor knows: set when the cache
+	// split (or another count) was reconstructed. A nil marker means the row
+	// predates the field, so it reads as unknown rather than measured.
+	estimated := usage.Estimated
 	rec := record{
-		Timestamp:   time.Now(),
-		ModelRef:    modelRef,
-		Source:      r.source,
-		Prompt:      usage.PromptTokens,
-		Completion:  usage.CompletionTokens,
-		Reasoning:   usage.ReasoningTokens,
-		CacheHit:    usage.CacheHitTokens,
-		CacheMiss:   usage.CacheMissTokens,
-		Total:       usage.TotalTokens,
-		Requests:    usageRequestCount(usage),
-		UsageSource: strings.TrimSpace(usageSource),
+		Timestamp:        time.Now(),
+		ModelRef:         modelRef,
+		Source:           r.source,
+		Prompt:           usage.PromptTokens,
+		Completion:       usage.CompletionTokens,
+		Reasoning:        usage.ReasoningTokens,
+		CacheHit:         usage.CacheHitTokens,
+		CacheMiss:        usage.CacheMissTokens,
+		CacheWrite:       usage.CacheWriteTokens,
+		CacheWriteBilled: usage.CacheWriteBilledTokens,
+		Total:            usage.TotalTokens,
+		Requests:         usageRequestCount(usage),
+		Estimated:        &estimated,
+		UsageSource:      strings.TrimSpace(usageSource),
 	}
 	if quote != nil {
 		rec.CostAmount = quote.Original.Amount

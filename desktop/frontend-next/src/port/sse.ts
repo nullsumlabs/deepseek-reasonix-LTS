@@ -1,8 +1,9 @@
 import type { SurfaceActionRequest, SurfaceActionRecord } from "./surface";
 import { PLAN_ACTIONS, type PlanAction } from "./session";
-import type { AccountState, AgentPort, ChipCall, CompactionSettings, Completion, DeviceGrant, UpdateProgress, StudioLogs, VersionHub, VersionNotes, ApprovalMode, ApprovalVerdict, Checkpoint, RewindPlan, RewindResult, RewindUndo, RewindScope, HistoryMessage, HostTodo, BrowserTab, ModelEntry, Preset, ProviderSetup, RoleAssignments, RoleOverride, SessionEntry, SessionStatus, WalletReading, MemoryCatalog, MemoryEdit, MemoryEntry, UsageQuery, UsageReport, Queue, Queued, NotifyPrefs, TrayPrefs, WorkspaceInfo } from "./port";
+import type { AccountState, AgentPort, ChipCall, CompactionSettings, Completion, DeviceGrant, UpdateProgress, StudioLogs, VersionHub, VersionNotes, ApprovalMode, ApprovalVerdict, Checkpoint, RewindPlan, RewindResult, RewindUndo, RewindScope, HistoryMessage, HostTodo, BrowserTab, ModelEntry, Preset, ProviderSetup, RoleAssignments, RoleOverride, SessionEntry, SessionStatus, WalletReading, MemoryCatalog, MemoryEdit, MemoryEntry, UsageQuery, UsageReport, UploadReport, Queue, Queued, NotifyPrefs, TrayPrefs, WorkspaceInfo } from "./port";
+import type { MemoryProactive, MemorySuggestion } from "./memory";
 import { HttpError, type CommitProposal, type CommitRequest, type CommitResult, type WorkspaceFile, type WorkspaceFiles } from "./port";
-import { SseWorkspace } from "./sse_workspace";
+import { SseTerminal } from "./sse_terminal";
 import type { StoragePlan, StorageQuery, StorageState } from "./storage";
 import type { ExecutionGraphRead, TrajectoryRead, WireEvent } from "./wire";
 import { host } from "./host";
@@ -17,7 +18,7 @@ import { subscribeStream } from "./sse_subscribe";
 // a load. The read is one small JSON body and answers from memory.
 const UPDATE_POLL_MS = 500;
 
-export class SsePort extends SseWorkspace implements AgentPort {
+export class SsePort extends SseTerminal implements AgentPort {
   status() {
     return this.get<SessionStatus>("/status");
   }
@@ -83,6 +84,9 @@ export class SsePort extends SseWorkspace implements AgentPort {
     }
     return this.get<UsageReport>("/usage?" + q);
   }
+  uploadUsage(days: number) {
+    return this.get<UploadReport>(`/usage/upload?days=${days}`);
+  }
   memories() {
     return this.get<MemoryCatalog>("/memory");
   }
@@ -98,6 +102,26 @@ export class SsePort extends SseWorkspace implements AgentPort {
   }
   forgetMemory(name: string) {
     return this.post("/memory/forget", { name });
+  }
+  confirmMemory(name: string) {
+    return this.post("/memory/confirm", { name });
+  }
+  async memoryProactive() {
+    const r = await this.get<{ mode: MemoryProactive }>("/memory/proactive");
+    return r.mode;
+  }
+  async setMemoryProactive(mode: MemoryProactive) {
+    await this.post("/memory/proactive", { mode });
+  }
+  async memorySuggestions() {
+    const r = await this.get<{ suggestions: MemorySuggestion[] }>("/memory/suggestions");
+    return r.suggestions ?? [];
+  }
+  acceptMemorySuggestion(id: string, edit?: { title?: string; description?: string; body?: string }) {
+    return this.post("/memory/suggestions/accept", { id, ...edit });
+  }
+  dismissMemorySuggestion(id: string) {
+    return this.post("/memory/suggestions/dismiss", { id });
   }
   async memoryRevisions(name: string) {
     const r = await this.get<{ revisions: MemoryEntry[] }>("/memory/revisions?name=" + encodeURIComponent(name));
@@ -207,6 +231,18 @@ export class SsePort extends SseWorkspace implements AgentPort {
       body: JSON.stringify({ version }),
     });
     if (!res.ok) await SsePort.fail("/update/install", res);
+  }
+
+  // Answered once the kernel has stopped the download and discarded its
+  // partial bytes, so starting it again cannot race the abandoned attempt.
+  async cancelVersion(version: string): Promise<void> {
+    const res = await fetch("/update/cancel", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ version }),
+    });
+    if (!res.ok) await SsePort.fail("/update/cancel", res);
   }
 
   async restartToVersion(version: string, force: boolean): Promise<void> {
@@ -384,8 +420,8 @@ export class SsePort extends SseWorkspace implements AgentPort {
     return this.post("/delete-session", { name });
   }
 
-  async proposeCommit(signal?: AbortSignal) {
-    const res = await fetch(this.base + "/commit/propose", {
+  async proposeCommit(signal?: AbortSignal, repo?: string) {
+    const res = await fetch(this.base + "/commit/propose" + (repo ? `?repo=${encodeURIComponent(repo)}` : ""), {
       method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", body: "{}", signal,
     });
     if (!res.ok) await SsePort.fail("/commit/propose", res);
@@ -408,6 +444,20 @@ export class SsePort extends SseWorkspace implements AgentPort {
     return this.get<WorkspaceFile>(`/workspace/file?path=${encodeURIComponent(path)}${root ? `&root=${encodeURIComponent(root)}` : ""}`);
   }
 
+  async workspacePreviewInfo(ref: import("./workspace").FileRef, signal?: AbortSignal) {
+    const query = new URLSearchParams({ path: ref.path, ...(ref.root ? { root: ref.root } : {}) });
+    const res = await fetch(`${this.base}/workspace/preview/info?${query}`, { credentials: "same-origin", signal });
+    if (!res.ok) await SsePort.fail("/workspace/preview/info", res);
+    return await res.json() as import("./workspace").PreviewInfo;
+  }
+
+  async workspacePreviewContent(ref: import("./workspace").FileRef, signal?: AbortSignal) {
+    const query = new URLSearchParams({ path: ref.path, ...(ref.root ? { root: ref.root } : {}) });
+    const res = await fetch(`${this.base}/workspace/preview/content?${query}`, { credentials: "same-origin", signal });
+    if (!res.ok) await SsePort.fail("/workspace/preview/content", res);
+    return { data: await res.arrayBuffer(), version: res.headers.get("X-Preview-Version") ?? "" };
+  }
+
   workspaceImageURL(path: string, root?: string) {
     return `${this.base}/workspace/image?path=${encodeURIComponent(path)}${root ? `&root=${encodeURIComponent(root)}` : ""}`;
   }
@@ -425,6 +475,10 @@ export class SsePort extends SseWorkspace implements AgentPort {
 
   history() {
     return this.get<HistoryMessage[]>("/history");
+  }
+
+  historyPage(cursor?: string) {
+    return this.get<import("./session").HistoryPage>("/history/page" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
   }
 
   todos() {
@@ -445,6 +499,9 @@ export class SsePort extends SseWorkspace implements AgentPort {
 
   async branchAt(turn: number, name: string) {
     return (await this.post0<{ path: string }>("/branch/at", { turn, name })).path;
+  }
+  continueFromTail(path: string) {
+    return this.post0<{ path: string; dropped: number }>("/session/tail", { path });
   }
   availableUndo() { return this.get<RewindUndo | null>("/rewind/undo"); }
 
@@ -566,9 +623,6 @@ export class SsePort extends SseWorkspace implements AgentPort {
   }
   compaction() {
     return this.get<CompactionSettings>("/compaction");
-  }
-  saveCompaction(softLimitTokens: number) {
-    return this.post0<CompactionSettings>("/compaction", { soft_limit_tokens: softLimitTokens });
   }
   setGoal(text: string) {
     return this.post("/goal", { goal: text });

@@ -9,6 +9,9 @@ import { useViewer } from "../../state/viewer";
 import { useIme } from "../ime";
 import { LazyMarkdown } from "../LazyMarkdown";
 import { clock, useAskCountdown } from "./useAskCountdown";
+import { AskFreeText } from "./AskFreeText";
+import type { AgentPort } from "../../port/port";
+import { clearAskDraft, readAskDraft, writeAskDraft } from "../../state/askdraft";
 
 const ADVANCE_MS = 220;
 
@@ -16,20 +19,22 @@ interface Props {
   item: Extract<Item, { t: "ask" }>;
   onAnswer: (itemId: string, id: string, answers: { questionId: string; selected: string[] }[]) => Promise<void>;
   onEngage?: (id: string) => Promise<void>;
+  refine?: AgentPort["refinePrompt"];
 }
 
-export function AskCard({ item, onAnswer, onEngage }: Props) {
+export function AskCard({ item, onAnswer, onEngage, refine }: Props) {
   const qs = item.ask.questions;
   const answeredBy = answerSource(item.by, useViewer(), item.said);
-  const [tab, setTab] = useState(0);
-  const [picks, setPicks] = useState<string[][]>(() => qs.map(() => []));
+  const saved = useRef(readAskDraft(item.ask.id, qs.length));
+  const [tab, setTab] = useState(saved.current.tab);
+  const [picks, setPicks] = useState<string[][]>(saved.current.picks);
   // The wire carries selections as free strings and the kernel joins them into
   // the tool result untouched, so "其他" is a label like any other.
-  const [other, setOther] = useState<string[]>(() => qs.map(() => ""));
-  const [otherOn, setOtherOn] = useState<boolean[]>(() => qs.map(() => false));
+  const [other, setOther] = useState<string[]>(saved.current.other);
+  const [otherOn, setOtherOn] = useState<boolean[]>(saved.current.otherOn);
   // A pick's note is its own text: an Other answer left behind by a pick is
   // not a note, and returning to Other finds it where it was.
-  const [note, setNote] = useState<string[]>(() => qs.map(() => ""));
+  const [note, setNote] = useState<string[]>(saved.current.note);
   const [submitting, setSubmitting] = useState(false);
   // Every request is a new object, so asking for the same pane twice still moves focus.
   const [focusTo, setFocusTo] = useState<{ q: number } | null>(null);
@@ -40,6 +45,10 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
   // see what was chosen for each question, and the options stay on screen with
   // the unchosen ones dimmed by the sealed styling.
   const sealed = item.answered !== undefined;
+  useEffect(() => {
+    if (sealed) clearAskDraft(item.ask.id);
+    else writeAskDraft(item.ask.id, { tab, picks, other, otherOn, note });
+  }, [sealed, item.ask.id, tab, picks, other, otherOn, note]);
   const engagement = useRef<"idle" | "pending" | "engaged">("idle");
   const [engagementError, setEngagementError] = useState("");
   const [kept, setKept] = useState(false);
@@ -123,6 +132,12 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
     if (on && !qs[qi].multi) setPicks((prev) => at(prev, qi, []));
   };
 
+  const enterBox = (qi: number) => {
+    if (sealed || noting(qi) || otherOn[qi]) return;
+    setOtherOn((prev) => at(prev, qi, true));
+    if (!qs[qi].multi) setPicks((prev) => at(prev, qi, []));
+  };
+
   const type = (qi: number, text: string) => {
     if (noting(qi)) return setNote((prev) => at(prev, qi, text));
     setOther((prev) => at(prev, qi, text));
@@ -168,12 +183,12 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
   return (
     <div className="call" data-k="ask" data-prompt={sealed ? "settled" : "pending"}>
       <div className="g">
-        <Sym glyph="?" />
+        <Sym icon="question" />
       </div>
       <div className="c">
         <div className="hl">
           <span className="nm">{askHeading(qs)}</span>
-          <span className="tag">{t("{n} 个问题", { n: qs.length })}</span>
+          <span className="tag" data-pending={sealed ? undefined : ""}>{sealed ? t("chat.handled") : t("chat.needs_you")}</span>
         </div>
         <div className="out">
           <div className="ask" data-sealed={sealed ? "" : undefined} aria-busy={submitting}
@@ -191,7 +206,7 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
                     data-answered={answered(i) ? "" : undefined}
                     onClick={() => setTab(i)}
                   >
-                    {q.header || t("问题 {n}", { n: i + 1 })}
+                    {q.header || t("chat.question_n", { n: i + 1 })}
                     <i className="dot" />
                   </button>
                 ))}
@@ -207,7 +222,7 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
                 }}
               >
                 <div className="ask-q"><LazyMarkdown text={q.prompt} /></div>
-                <div className="ask-hint">{t(q.multi ? "可多选" : "请选择一项")}</div>
+                <div className="ask-hint">{t(q.multi ? "chat.multiple_allowed" : "common.pick_one")}</div>
                 <div className="opts" aria-label={q.prompt}>
                   {q.options.filter((o) => !isOtherOption(o.label)).map((o) => (
                     <button
@@ -238,28 +253,26 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
                   >
                     <span className="mark" />
                     <span className="txt">
-                      <span className="lb">{customOption(i)?.label ?? t("其他 —— 自行填写")}</span>
+                      <span className="lb">{customOption(i)?.label ?? t("chat.something_else_i_will_write")}</span>
                       {customOption(i)?.description && <span className="ds">{customOption(i)?.description}</span>}
                     </span>
                   </button>
                 </div>
                 <div className="other-wrap" data-on={customChosen(i) || noteShown(i) ? "" : undefined}>
-                  <input
-                    ref={(el) => {
+                  <AskFreeText
+                    inputRef={(el) => {
                       boxes.current[i] = el;
                     }}
-                    data-action-keydown="ask.answer"
-                    aria-label={noteShown(i) ? t("补充说明（可选）") : (customOption(i)?.label ?? t("其他 —— 自行填写"))}
+                    label={noteShown(i) ? t("chat.note_optional") : (customOption(i)?.label ?? t("chat.something_else_i_will_write"))}
                     value={freeShown(i)}
                     readOnly={sealed}
-                    placeholder={noteShown(i) ? t("补充说明（可选），会随所选项一起发送") : t("或直接输入你的回答")}
-                    onChange={(e) => type(i, e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Enter" || sealed || ime.isIme(e.nativeEvent)) return;
-                      e.preventDefault();
-                      onEnter();
-                    }}
-                    {...ime.handlers}
+                    placeholder={noteShown(i) ? t("chat.add_a_note_optional_it") : t("chat.or_type_your_own_answer")}
+                    onChange={(text) => type(i, text)}
+                    onFocus={() => enterBox(i)}
+                    onEnter={onEnter}
+                    isIme={ime.isIme}
+                    imeHandlers={ime.handlers}
+                    refine={refine}
                   />
                 </div>
               </div>
@@ -269,16 +282,16 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
                 {item.recorded !== undefined ? (
                   item.recorded
                 ) : item.timedOut ? (
-                  <b>{t("等待超时，这个问题已被跳过")}</b>
+                  <b>{t("chat.nobody_answered_in_time_this")}</b>
                 ) : item.answeredElsewhere ? (
-                  <b>{answeredBy || t("已在其他窗口处理，请以最新运行状态为准。")}</b>
+                  <b>{answeredBy || t("chat.handled_in_another_window_refer")}</b>
                 ) : (
                   <>
                     {qs.map((q, i) => (
                       <span key={q.id}>
                         {i > 0 && "　·　"}
-                        <b>{q.header || t("问题 {n}", { n: i + 1 })}：</b>
-                        {chosen[i]?.length ? chosen[i].join("、") : t("未答")}
+                        <b>{q.header || t("chat.question_n", { n: i + 1 })}：</b>
+                        {chosen[i]?.length ? chosen[i].join("、") : t("chat.unanswered")}
                       </span>
                     ))}
                   </>
@@ -289,18 +302,18 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
               <div className="ask-foot">
                 {skipIn !== null && (
                   <span className="ask-skip" role="timer" aria-live="off">
-                    {t("{time} 后自动跳过这个问题，点任意处保留", { time: skipIn < 60 ? t("{n} 秒", { n: skipIn }) : clock(skipIn) })}
+                    {t("chat.this_question_is_skipped_in", { time: skipIn < 60 ? t("common.n_s", { n: skipIn }) : clock(skipIn) })}
                   </span>
                 )}
                 {/* An answer batch with nothing selected is the kernel's explicit
                     "don't decide for me" path: it ends the turn rather than
                     feeding a prose dismissal back to the model. */}
                 <button className="dismiss" data-action="ask.answer" data-value="none" disabled={submitting} onClick={() => void send(qs.map(() => []))}>
-                  {t("先不选择，直接回复")}
+                  {t("chat.skip_the_choice_and_reply")}
                 </button>
                 {qs.length > 1 && tab > 0 && (
                   <button className="dismiss" data-action="ask.step" data-value="prev" disabled={submitting} onClick={() => setTab(tab - 1)}>
-                    {t("上一题")}
+                    {t("chat.previous")}
                   </button>
                 )}
                 {stepTo(tab, tab) >= 0 ? (
@@ -308,11 +321,11 @@ export function AskCard({ item, onAnswer, onEngage }: Props) {
                   // waiting for this one to be answered first.
                   <button className="btn" data-primary data-action="ask.step" data-value="next"
                     disabled={!answered(tab) || submitting} onClick={() => setTab(stepTo(tab))}>
-                    {t("下一题（{i}/{n}）", { i: tab + 1, n: qs.length })}
+                    {t("chat.next_i_n", { i: tab + 1, n: qs.length })}
                   </button>
                 ) : (
                   <button className="btn" data-primary data-action="ask.answer" data-value="chosen" disabled={left > 0 || submitting} onClick={() => void send(qs.map((_, i) => selected(i)))}>
-                    {submitting ? t("正在提交…") : t("确认")}
+                    {submitting ? t("common.submitting") : t("common.confirm")}
                   </button>
                 )}
               </div>
@@ -334,9 +347,9 @@ function isOtherOption(label: string): boolean {
 function reasonLabel(reason: AskReason): string {
   switch (reason) {
     case "user_decision":
-      return t("需要你决定");
+      return t("chat.need_your_decision");
     case "missing_value":
-      return t("需要你补充信息");
+      return t("chat.need_more_information_from_you");
     default: {
       const unhandled: never = reason;
       return unhandled;

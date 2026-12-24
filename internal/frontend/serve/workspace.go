@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -149,11 +150,14 @@ func resolveWorkspaceDir(dir string) (string, error) {
 		return "", err
 	}
 	info, err := os.Stat(abs)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", refusal(http.StatusBadRequest, codeWorkspaceMissing, err, map[string]any{"path": abs})
+	}
 	if err != nil {
 		return "", err
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", abs)
+		return "", refusal(http.StatusBadRequest, codeWorkspaceMissing, fmt.Errorf("%s is not a directory", abs), map[string]any{"path": abs})
 	}
 	return abs, nil
 }
@@ -237,6 +241,7 @@ func (s *Server) statsSurface() surface.Surface { return s.surface.Or(surface.Se
 // switch would quietly serve another project's conversations.
 func (s *Server) rebuildOptions(cur control.SessionAPI, ref string) boot.Options {
 	opts := boot.Options{Model: ref, Sink: s.rebuildSink(), NativeSurfaces: true, Stderr: os.Stderr, StatsSource: s.statsSurface(), FeedbackSurface: feedbackSurface(s.statsSurface()), AccountsURL: accountsBaseURL(), ProviderResolver: s.resolver, CleanupPendingReconciler: BackgroundCleanupReconciler}
+	opts.DiagnosticSink = s.diagnosticSink()
 	if s.lastBuild != nil {
 		opts.ComputerDriver = s.lastBuild.ComputerDriver
 	}
@@ -244,9 +249,12 @@ func (s *Server) rebuildOptions(cur control.SessionAPI, ref string) boot.Options
 		return opts
 	}
 	opts.NativeSurfaces = cur.NativeSurfaces()
+	opts.AgentPreset = cur.AgentPreset()
 	opts.WorkspaceRoot, opts.SessionDir = cur.WorkspaceRoot(), cur.SessionDir()
 	// Keep the logical session's private temporary directory across the rebuild.
 	if ctrl, ok := cur.(*control.Controller); ok && ctrl != nil {
+		opts.Composition = ctrl.CompositionBinding()
+		opts.Home = ctrl.PresetStore().Home
 		opts.SessionTemp = ctrl.SessionTemp()
 		opts.WorkspaceRepo = ctrl.WorkspaceRepo()
 		opts.BrowserSession = ctrl.BrowserSession()

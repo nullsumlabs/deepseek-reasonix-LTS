@@ -24,6 +24,9 @@ type pathLeaseState struct {
 	identity  string
 	// repository is the git root that folds the selected folder into this domain; empty when none does.
 	repository string
+	// folder is the selected folder, claimed by a writer that declared no
+	// extent; empty when it is the domain root itself.
+	folder string
 }
 
 type pathLeaseRecord struct {
@@ -48,11 +51,7 @@ func (o *Owner) normalizePaths(paths []string) []string {
 		if err != nil {
 			return nil
 		}
-		path = canonical
-		if !pathWithin(o.scope.root, path) {
-			return nil
-		}
-		out = append(out, path)
+		out = append(out, canonical)
 	}
 	return out
 }
@@ -127,11 +126,16 @@ func (o *Owner) acquirePaths(ctx context.Context, paths []string, held bool) (fu
 		if conflict != nil {
 			w.conflict = conflict
 			if held {
+				w.close(WaitAbandoned)
 				return nil, conflict
 			}
 		}
 		w.contend()
 		w.report()
+		if w.expired() {
+			w.close(WaitAbandoned)
+			return nil, w.timeout()
+		}
 		delay := retryInterval
 		if !w.began {
 			delay = min(delay, w.remainingGrace())
@@ -148,6 +152,10 @@ func (o *Owner) acquirePaths(ctx context.Context, paths []string, held bool) (fu
 }
 
 func (o *Owner) tryPaths(paths []string, held bool) (func(), *ConflictError, error) {
+	return o.tryPathSet(paths, held, true)
+}
+
+func (o *Owner) tryPathSet(paths []string, held, publish bool) (func(), *ConflictError, error) {
 	select {
 	case <-o.local.token:
 	default:
@@ -212,7 +220,7 @@ func (o *Owner) tryPaths(paths []string, held bool) (func(), *ConflictError, err
 			return nil, o.conflict("", "", nil, paths), errHeld
 		}
 		for _, extent := range record.Paths {
-			if !filepath.IsAbs(extent) || !pathWithin(o.scope.root, extent) {
+			if !filepath.IsAbs(extent) {
 				record.Paths = nil
 				break
 			}
@@ -220,6 +228,9 @@ func (o *Owner) tryPaths(paths []string, held bool) (func(), *ConflictError, err
 		if pathsOverlap(paths, record.Paths) {
 			return nil, o.conflict(record.Holder, record.SessionID, record.Paths, paths), errHeld
 		}
+	}
+	if !publish {
+		return nil, nil, nil
 	}
 	if !held {
 		var id [16]byte
@@ -236,22 +247,24 @@ func (o *Owner) tryPaths(paths []string, held bool) (func(), *ConflictError, err
 			return nil, nil, err
 		}
 	}
-	data, err := json.Marshal(pathLeaseRecord{Holder: o.holderName(), SessionID: o.sessionID(), Paths: paths})
-	if err == nil {
-		err = fileutil.AtomicWriteFile(path, data, 0o600)
-	}
-	if err != nil {
+	defer func() {
 		if release != nil {
+			_ = os.Remove(path)
 			release()
+			_ = os.Remove(path + ".lock")
 		}
+	}()
+	if err := o.writeClaim(path, paths); err != nil {
 		return nil, nil, err
 	}
 	if held {
 		return nil, nil, nil
 	}
 	sharedRelease := shared
+	claimRelease := release
+	release = nil
 	shared = nil
-	return func() { o.releaseClaim(path, release); sharedRelease() }, nil, nil
+	return func() { o.releaseClaim(path, claimRelease); sharedRelease() }, nil, nil
 }
 
 func (o *Owner) releaseClaim(path string, release func()) {

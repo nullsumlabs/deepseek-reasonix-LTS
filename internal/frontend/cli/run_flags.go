@@ -5,6 +5,7 @@ import "github.com/spf13/pflag"
 // runFlags is what `reasonix run` accepts. It is built apart from runAgent so
 // the flags written before the verb can be checked against it.
 type runFlags struct {
+	agentComposition                  *string
 	fs                                *pflag.FlagSet
 	model, profileFlag, presetFlag    *string
 	metricsPath, trajectoryPath, dir  *string
@@ -16,7 +17,6 @@ type runFlags struct {
 	takeover                          *bool
 	autoApprove, yolo                 *bool
 	printOnly, eventsJSONL            *bool
-	failOnUnverified                  *bool
 	additionalDirs, allowedToolValues []string
 }
 
@@ -27,6 +27,7 @@ func newRunFlags() *runFlags {
 	f.model = fs.String("model", "", "provider name (default: config default_model)")
 	f.profileFlag = fs.String("profile", "", "deprecated: use --preset (economy|balanced|delivery)")
 	f.presetFlag = fs.String("preset", "balanced", presetFlagUsage())
+	f.agentComposition = fs.String("agent-composition", "", "Agent composition ID (builtin:, user: or project:)")
 	f.maxSteps = fs.Int("max-steps", 0, "one-off max tool-call rounds (0 = automatic)")
 	f.showThinking = fs.Bool("show-thinking", false, "show thinking text instead of the collapsed thinking marker")
 	fs.Var(new(debugLogFlag), "debug", "write diagnostic logs (assembly timing, cache state) to stderr")
@@ -43,7 +44,6 @@ func newRunFlags() *runFlags {
 	f.permissionMode = fs.String("permission-mode", "", "permission mode: read-only | manual | ask | auto | acceptEdits | dontAsk | bypassPermissions (default: auto where the OS sandbox confines writes and the folder is trusted, otherwise ask)")
 	f.autoApprove, f.yolo = registerRunApprovalFlags(fs)
 	f.printOnly = fs.BoolP("print", "p", false, "print only the final response")
-	f.failOnUnverified = fs.Bool("fail-on-unverified", false, "exit 3 when the model finished but the host could not verify the result (final readiness unmet, or edits and commands refused because the folder is not trusted)")
 	f.eventsJSONL = fs.Bool("events-jsonl", false, "emit a redacted structured event stream as JSONL")
 	f.outputFormat = fs.String("output-format", "text", "output format: text | json | stream-json")
 	fs.StringArrayVar(&f.additionalDirs, "add-dir", nil, "allow tool access to an additional directory (repeatable)")

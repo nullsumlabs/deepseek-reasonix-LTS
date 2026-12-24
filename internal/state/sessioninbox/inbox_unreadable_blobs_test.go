@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"reasonix/internal/base/testenv"
 	"reasonix/internal/state/store"
 )
 
@@ -59,7 +60,7 @@ func blobBodies(t *testing.T, dir string) []string {
 
 func newInboxSession(t *testing.T) string {
 	t.Helper()
-	session := filepath.Join(t.TempDir(), "s.jsonl")
+	session := filepath.Join(testenv.TempDir(t), "s.jsonl")
 	if err := os.WriteFile(session, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +138,7 @@ func TestCorruptManifestWithUnreadableBlobsIsNotEmptyQueue(t *testing.T) {
 		t.Fatalf("failed salvage was persisted as an empty manifest: %s", man)
 	}
 	// A later mutation must not be able to clear the evidence either.
-	if err := s2.SetPaused(false); err == nil {
+	if err := s2.Resume(); err == nil {
 		t.Fatalf("unpausing an unreadable queue succeeded; manifest now %s", readManifestBytes(t, session))
 	} else if !errors.Is(err, ErrUnrecovered) {
 		t.Fatalf("the refusal lost its identity: %v", err)

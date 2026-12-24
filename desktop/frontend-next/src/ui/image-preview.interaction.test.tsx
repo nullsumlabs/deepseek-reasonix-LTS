@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
 import "./testkit";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UserCard } from "./cards/UserCard";
 import { ToolCard } from "./cards/ToolCard";
+import { openCards } from "./cards/openCards";
 import { Composer } from "./Composer";
 import { MockPort } from "../port/mock";
 import type { AgentPort, SessionStatus } from "../port/port";
 
 Element.prototype.getAnimations ??= () => [];
 
+// jsdom has no pointer capture, which the viewer takes when a drag starts.
+beforeEach(() => { HTMLElement.prototype.setPointerCapture = vi.fn(); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const path = ".reasonix/attachments/preview.png";
@@ -88,7 +91,7 @@ describe("shared image preview entrances", () => {
     const user = userEvent.setup();
     const { container } = render(<ToolCard tool={{ id: "shot", name: "computer_read", images: [shot], output: "screen", readOnly: true }} running={false} />);
     const disclosure = container.querySelector("details")!;
-    fireEvent.click(disclosure.querySelector("summary")!);
+    openCards(container);
     await user.click(screen.getByRole("button", { name: "查看图片 工具截图 1" }));
     expect(within(screen.getByRole("dialog")).getByRole("img").getAttribute("src")).toBe(shot);
     expect(disclosure.open).toBe(true);

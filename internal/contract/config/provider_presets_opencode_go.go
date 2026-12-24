@@ -2,6 +2,8 @@ package config
 
 var opencodeGoAnthropicPreset = ProviderPreset{
 	ID:          "opencode-go-anthropic",
+	Vendor:      "opencode",
+	Relay:       true,
 	Label:       "OpenCode Go Anthropic",
 	Description: "OpenCode Go subscription Anthropic-compatible route for Qwen and MiniMax models.",
 	KeyEnv:      "OPENCODE_GO_API_KEY",
@@ -9,7 +11,7 @@ var opencodeGoAnthropicPreset = ProviderPreset{
 		Name:          "opencode-go-anthropic",
 		Kind:          "anthropic",
 		BaseURL:       "https://opencode.ai/zen/go",
-		Models:        []string{"qwen3.7-plus", "qwen3.7-max", "qwen3.6-plus", "minimax-m3", "minimax-m2.7", "minimax-m2.5"},
+		Models:        []string{"qwen3.7-plus", "qwen3.7-max", "qwen3.6-plus", "minimax-m3"},
 		VisionModels:  []string{"qwen3.7-plus", "qwen3.6-plus"},
 		Default:       "qwen3.7-plus",
 		APIKeyEnv:     "OPENCODE_GO_API_KEY",
@@ -20,6 +22,8 @@ var opencodeGoAnthropicPreset = ProviderPreset{
 
 var opencodeGoDeepSeekAnthropicPreset = ProviderPreset{
 	ID:          "opencode-go-deepseek-anthropic",
+	Vendor:      "opencode",
+	Relay:       true,
 	Label:       "OpenCode Go DeepSeek Anthropic",
 	Description: "OpenCode Go Anthropic Messages route for DeepSeek Flash with server-side web search.",
 	KeyEnv:      "OPENCODE_GO_API_KEY",
@@ -40,6 +44,8 @@ var opencodeGoDeepSeekAnthropicPreset = ProviderPreset{
 
 var opencodeGoDeepSeekResponsesPreset = ProviderPreset{
 	ID:          "opencode-go-deepseek-responses",
+	Vendor:      "opencode",
+	Relay:       true,
 	Label:       "OpenCode Go DeepSeek Responses",
 	Description: "OpenCode Go stateless Responses API route for DeepSeek Flash with server-side web search.",
 	KeyEnv:      "OPENCODE_GO_API_KEY",

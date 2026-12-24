@@ -1,7 +1,9 @@
 package serve
 
 import (
+	"cmp"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"reasonix/internal/contract/config"
@@ -12,6 +14,7 @@ import (
 
 // sessionPage is the newest rows of one folder plus the counts of the whole.
 type sessionPage struct {
+	Status                     *sessionstore.ListingStatus
 	Sessions                   []treeSession
 	Total, Archived, Remaining int
 	// Said is whether any conversation here has had a turn, or a first turn is
@@ -28,6 +31,7 @@ func (h *Hub) workspacePage(root, name string, open map[string]string, window tr
 }
 
 func (h *Hub) projectPage(roots []string, name string, open map[string]string, window treeWindow, limit int) sessionPage {
+	status := listingStatusFor(window.progressive)
 	listed := []sessionstore.SessionInfo{}
 	titlesByDir := map[string]titleSnapshot{}
 	byDir := map[string]map[string]sessionstore.SessionInfo{}
@@ -36,7 +40,7 @@ func (h *Hub) projectPage(roots []string, name string, open map[string]string, w
 		if _, seen := byDir[dir]; seen {
 			continue
 		}
-		infos, _ := sessionstore.ListSessions(dir)
+		infos := h.listTreeSessions(dir, status, window.retryMetadata)
 		listed = append(listed, infos...)
 		titlesByDir[dir] = h.titleCacheFor(dir).snapshot()
 		byDir[dir] = make(map[string]sessionstore.SessionInfo, len(infos))
@@ -44,7 +48,7 @@ func (h *Hub) projectPage(roots []string, name string, open map[string]string, w
 			byDir[dir][sessionstore.BranchID(si.Path)] = si
 		}
 	}
-	sortSessions(listed)
+	sortTreeSessions(listed, window.recent)
 	heldBy := openLookup(open)
 	out := make([]treeSession, 0, min(len(listed), max(limit, 0)))
 	var total, archived, remaining, windowed int
@@ -87,7 +91,7 @@ func (h *Hub) projectPage(roots []string, name string, open map[string]string, w
 		if inWindow {
 			windowed++
 		}
-		if !inWindow && runtimeID == "" && !(si.Pinned && !si.Archived) {
+		if !inWindow && !window.keepsOutsideWindow(si, runtimeID) {
 			if matches {
 				remaining++
 			}
@@ -100,15 +104,22 @@ func (h *Hub) projectPage(roots []string, name string, open map[string]string, w
 		if folds {
 			lead[lineage] = len(out)
 		}
-		out = append(out, treeSession{
-			Path: si.Path, Name: name, Title: title, Turns: si.Turns, RuntimeID: runtimeID, Archived: si.Archived, Unread: si.Unread, LastActiveAt: activeAtMs(si), Legacy: sessionstore.IsForeignSessionLog(si.Path),
-		})
+		row := treeSession{
+			Path: si.Path, Name: name, Title: title, Turns: si.Turns, RuntimeID: runtimeID, Archived: si.Archived, Unread: si.Unread, ViewedAt: unreadSinceMs(si), LastActiveAt: activeAtMs(si), Legacy: sessionstore.IsForeignSessionLog(si.Path),
+		}
+		if window.progressive {
+			known := si.CountsKnown
+			row.CountsKnown, row.MetadataState = &known, si.MetadataState
+		}
+		out = append(out, row)
 		decorateArchiveState(&out[len(out)-1], si.Path)
 	}
 	unlisted := []treeSession{}
 	for _, root := range roots {
 		attachVersions(SessionDirFor(root), out, h.openSessionsIn(root))
-		unlisted = append(unlisted, h.unlistedOpenSessions(root, out, listed)...)
+		if !window.recent {
+			unlisted = append(unlisted, h.unlistedOpenSessions(root, out, listed)...)
+		}
 	}
 	// Never nil: the frontend iterates rows, and a null blanks the window.
 	rows := append(append([]treeSession{}, unlisted...), out...)
@@ -119,7 +130,27 @@ func (h *Hub) projectPage(roots []string, name string, open map[string]string, w
 	for _, si := range listed {
 		said = said || si.Turns > 0
 	}
-	return sessionPage{Sessions: rows, Total: total + len(unlisted), Archived: archived, Remaining: remaining, Said: said}
+	if window.progressive {
+		h.prioritizeTreeRows(byDir, rows)
+	}
+	return sessionPage{Sessions: rows, Total: total + len(unlisted), Archived: archived, Remaining: remaining, Said: said, Status: status}
+}
+
+func sortTreeSessions(listed []sessionstore.SessionInfo, recent bool) {
+	if !recent {
+		sortSessions(listed)
+		return
+	}
+	slices.SortFunc(listed, func(a, b sessionstore.SessionInfo) int {
+		if c := cmp.Compare(activeAtMs(b), activeAtMs(a)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Path, b.Path)
+	})
+}
+
+func (w treeWindow) keepsOutsideWindow(si sessionstore.SessionInfo, runtimeID string) bool {
+	return !w.recent && (runtimeID != "" || si.Pinned && !si.Archived)
 }
 
 func decorateWorkingDirectory(rows []treeSession, root string) {
@@ -141,10 +172,10 @@ func decorateWorkingDirectory(rows []treeSession, root string) {
 func openLookup(open map[string]string) func(path string) string {
 	names := make(map[string]bool, len(open))
 	for held := range open {
-		names[filepath.Base(held)] = true
+		names[strings.ToLower(filepath.Base(held))] = true
 	}
 	return func(path string) string {
-		if !names[filepath.Base(path)] {
+		if !names[strings.ToLower(filepath.Base(path))] {
 			return ""
 		}
 		return open[sessionstore.CanonicalSessionPath(path)]
@@ -173,6 +204,9 @@ func rowTitle(titles titleSnapshot, si sessionstore.SessionInfo, name string) fu
 // The word is read against the title, or the name where there is none, and a
 // folder whose own name holds it keeps every row.
 func (w treeWindow) matchesRow(si sessionstore.SessionInfo, title func() string, name string, workspaceNamed bool) bool {
+	if w.hideLegacy && w.query == "" && sessionstore.IsForeignSessionLog(si.Path) {
+		return false
+	}
 	if (w.scope == scopeArchived && !si.Archived) || (w.scope == scopeActive && si.Archived) {
 		return false
 	}
@@ -184,6 +218,13 @@ func (w treeWindow) matchesRow(si sessionstore.SessionInfo, title func() string,
 		label = name
 	}
 	return strings.Contains(strings.ToLower(label), w.query)
+}
+
+func unreadSinceMs(si sessionstore.SessionInfo) int64 {
+	if !si.Unread || si.ViewedAt.IsZero() {
+		return 0
+	}
+	return si.ViewedAt.UnixMilli()
 }
 
 func activeAtMs(si sessionstore.SessionInfo) int64 {

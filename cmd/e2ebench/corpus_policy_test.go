@@ -12,6 +12,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	fileencoding "reasonix/internal/base/fileutil/encoding"
+	"reasonix/internal/base/testenv"
 )
 
 // benchmarksRoot holds every committed task corpus. Validation discovers the
@@ -116,6 +117,14 @@ func corpusPolicies() []corpusPolicy {
 		},
 		{
 			Dir: projectCheckDir,
+			Rules: map[authoringRule]ruleDecision{
+				rulePristineSeed: {Mode: ruleEnforce},
+				ruleReference:    {Mode: ruleEnforce},
+				ruleStopPolicy:   {Mode: ruleEnforce},
+			},
+		},
+		{
+			Dir: realRepoDir,
 			Rules: map[authoringRule]ruleDecision{
 				rulePristineSeed: {Mode: ruleEnforce},
 				ruleReference:    {Mode: ruleEnforce},
@@ -298,9 +307,9 @@ func TestCorpusPolicyEnforcementSets(t *testing.T) {
 		want   int
 		exempt []string
 	}{
-		{rulePristineSeed, 7, nil},
-		{ruleReference, 6, []string{memorybenchDir}},
-		{ruleStopPolicy, 7, nil},
+		{rulePristineSeed, 8, nil},
+		{ruleReference, 7, []string{memorybenchDir}},
+		{ruleStopPolicy, 8, nil},
 	} {
 		running := policiesRunning(policies, c.rule)
 		if len(running) != c.want {
@@ -355,7 +364,7 @@ func fullDecisions() map[authoringRule]ruleDecision {
 func TestCorpusPolicyValidationCatchesGaps(t *testing.T) {
 	universe := func(t *testing.T, corpora ...string) (string, []corpusPolicy) {
 		t.Helper()
-		root := t.TempDir()
+		root := testenv.TempDir(t)
 		var policies []corpusPolicy
 		for _, name := range corpora {
 			dir := tempCorpus(t, root, name, "t-"+name, "")
@@ -429,7 +438,7 @@ func TestCorpusPolicyValidationCatchesGaps(t *testing.T) {
 			name: "a registry entry that shadows the root's corpus by name",
 			universe: func(t *testing.T) (string, []corpusPolicy) {
 				root, policies := universe(t, "registered")
-				elsewhere := tempCorpus(t, t.TempDir(), "registered", "t-impostor", "")
+				elsewhere := tempCorpus(t, testenv.TempDir(t), "registered", "t-impostor", "")
 				policies[0].Dir = elsewhere
 				return root, policies
 			},
@@ -497,7 +506,7 @@ func TestStopPolicyAppliesToEveryRegisteredCorpus(t *testing.T) {
 		}
 	}
 
-	root := t.TempDir()
+	root := testenv.TempDir(t)
 	for _, c := range []struct {
 		name   string
 		corpus string

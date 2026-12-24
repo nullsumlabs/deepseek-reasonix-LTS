@@ -62,6 +62,8 @@ interface Pending {
   contentType?: string;
   etag?: string;
   timer?: ReturnType<typeof setTimeout>;
+  // When this request last made progress: sent whole, or one more chunk of its answer.
+  progressAt?: number;
   resolve: (value: Response) => void;
   reject: (reason: unknown) => void;
 }
@@ -72,6 +74,11 @@ export interface RemoteLinkOptions {
 }
 
 const MAX_RETRY_AFTER_MS = 2 * 60 * 1000;
+
+// The desktop answers one request at a time, so a request can wait behind others
+// it knows nothing about. While the link is delivering their answers it is waited
+// for, up to this long without a word of its own.
+const MAX_QUEUED_MS = 5 * 60 * 1000;
 
 // The desktop reads at most 64 KiB from the relay in one message and closes the
 // link on a larger one, taking every other request on it down too. A request
@@ -113,7 +120,7 @@ async function requestBytes(request: Request): Promise<Uint8Array> {
       size += value.byteLength;
       if (size > MAX_UPLOAD) {
         await reader.cancel();
-        throw new Error(t("这次发送的内容太大：远程控制最多只能传 {mb} MB。请换一个更小的文件。", { mb: MAX_UPLOAD / (1024 * 1024) }));
+        throw new Error(t("remote.that_is_too_large_to", { mb: MAX_UPLOAD / (1024 * 1024) }));
       }
       chunks.push(value);
     }
@@ -182,7 +189,7 @@ export class RemoteLink {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (this.ended) throw new Error(t("远程连接已断开，请重新连接。"));
+    if (this.ended) throw new Error(t("remote.the_remote_connection_ended_reconnect"));
     const id = crypto.randomUUID();
     const body = await requestBytes(request);
     const path = request.url.slice(location.origin.length);
@@ -192,10 +199,10 @@ export class RemoteLink {
     let command: Pending["command"] = () => ({ v: 1, type: "desktop.request", id, method, path, body: bytesToBase64(body) });
     if (body.length > room) {
       if (!this.current?.features.includes("upload")) {
-        throw new Error(t("这次发送的内容太大：远程控制每次最多约 {kb} KB（上传文件时约为其四分之三）。请改在电脑上添加，或换一个更小的文件。", { kb: Math.floor(room / 1024) }));
+        throw new Error(t("remote.that_is_too_large_to_2", { kb: Math.floor(room / 1024) }));
       }
       if (body.length > MAX_UPLOAD) {
-        throw new Error(t("这次发送的内容太大：远程控制最多只能传 {mb} MB。请换一个更小的文件。", { mb: MAX_UPLOAD / (1024 * 1024) }));
+        throw new Error(t("remote.that_is_too_large_to", { mb: MAX_UPLOAD / (1024 * 1024) }));
       }
       const parts = Math.ceil(body.length / UPLOAD_PART);
       count = parts;
@@ -250,6 +257,12 @@ export class RemoteLink {
       while (connection.socket.bufferedAmount > BUFFER_HIGH && live()) await new Promise((resolve) => setTimeout(resolve, 20));
       if (!live()) return;
     }
+    this.arm(entry);
+  }
+
+  private arm(entry: Pending) {
+    clearTimeout(entry.timer);
+    entry.progressAt = Date.now();
     entry.timer = setTimeout(() => this.timedOut(entry), this.options.requestTimeoutMs);
   }
 
@@ -263,8 +276,12 @@ export class RemoteLink {
       try { stale.socket.close(CLOSE_RESYNC, "Resync"); } catch { /* already closing */ }
       return;
     }
+    if (Date.now() - (entry.progressAt ?? 0) < MAX_QUEUED_MS) {
+      entry.timer = setTimeout(() => this.timedOut(entry), this.options.requestTimeoutMs);
+      return;
+    }
     this.pending.delete(entry.id);
-    entry.reject(new Error(t("远程 Studio 暂无响应，请检查电脑是否在线后重试。")));
+    entry.reject(new Error(t("remote.remote_studio_did_not_respond")));
   }
 
   private lost(code: number, reason: string) {
@@ -312,7 +329,7 @@ export class RemoteLink {
       failure ??= this.lastCloseCode === CLOSE_IDLE ? { code: "idle" satisfies RelayFailure } : undefined;
       this.finish({
         kind: "ended",
-        reason: t("远程 Studio 暂无响应，请检查电脑是否在线后重试。"),
+        reason: t("remote.remote_studio_did_not_respond"),
         ...(failure ? { failure } : {}),
       });
     } finally {
@@ -327,7 +344,7 @@ export class RemoteLink {
       const idempotent = entry.method === "GET" || entry.method === "HEAD";
       if (entry.sentTo && !idempotent && !canResend(entry.sentTo)) {
         this.pending.delete(entry.id);
-        entry.reject(new Error(t("连接中断，这次操作可能没有完成，请刷新后确认。")));
+        entry.reject(new Error(t("remote.the_connection_dropped_this_action")));
       }
     }
   }
@@ -336,8 +353,8 @@ export class RemoteLink {
     if (this.ended) return;
     this.ended = true;
     const error = new Error(end.kind === "reauth"
-      ? t("远程控制需要重新登录。")
-      : t("远程连接已断开，请重新连接。"));
+      ? t("remote.remote_control_needs_you_to")
+      : t("remote.the_remote_connection_ended_reconnect"));
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
       entry.reject(error);
@@ -359,7 +376,7 @@ export class RemoteLink {
     if (message.type === "error") {
       clearTimeout(pending.timer);
       this.pending.delete(id);
-      pending.reject(new Error(typeof message.error === "string" ? message.error : t("远程 Studio 拒绝了这次请求。")));
+      pending.reject(new Error(typeof message.error === "string" ? message.error : t("remote.remote_studio_refused_this_request")));
       return;
     }
     if (message.type !== "desktop.response" || typeof message.index !== "number" || typeof message.body !== "string") return;
@@ -367,7 +384,10 @@ export class RemoteLink {
     pending.contentType = typeof message.contentType === "string" ? message.contentType : pending.contentType;
     pending.etag = typeof message.etag === "string" ? message.etag : pending.etag;
     pending.chunks.set(message.index, message.body);
-    if (message.done !== true) return;
+    if (message.done !== true) {
+      this.arm(pending);
+      return;
+    }
     clearTimeout(pending.timer);
     this.pending.delete(id);
     const headers = new Headers();

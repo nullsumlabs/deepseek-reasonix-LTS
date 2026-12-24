@@ -19,6 +19,7 @@ function operationHeaders(operationId?: string): Record<string, string> {
 // RuntimeView is one open pane. Base is the prefix every request of that pane
 // carries, which is also what tells the shell's bus which channel to listen on.
 export interface RuntimeView {
+  agentComposition?: import("./composition").CompositionSummary;
   id: string;
   base: string;
   root: string;
@@ -34,6 +35,8 @@ export interface RuntimeView {
 }
 
 export interface TreeSession {
+	metadataState?: "pending" | "ready" | "error";
+	countsKnown?: boolean;
   path: string;
   workspaceRoot?: string;
   isolated?: boolean;
@@ -55,6 +58,9 @@ export interface TreeSession {
   autoArchivedAt?: number;
   // A turn finished since the person last looked. Absent means seen.
   unread?: boolean;
+  // Unix ms of the last time the person looked, sent only while the row is
+  // unread; absent from a kernel that predates it.
+  viewedAt?: number;
   // Conflict-recovery copies of this same conversation. A save that keeps
   // conflicting writes one per turn, all under one title.
   copies?: TreeSession[];
@@ -63,7 +69,7 @@ export interface TreeSession {
   versions?: TreeSession[];
 }
 
-export type LegacySkipReason = "too_large" | "unreadable_format" | "schema_unsupported" | "permission" | "corrupt" | "copy_failed";
+export type LegacySkipReason = "too_large" | "unreadable_format" | "schema_unsupported" | "permission" | "corrupt" | "copy_failed" | "no_project";
 
 // A 1.x session the import could not read. The entry at `path` was neither
 // moved nor deleted.
@@ -95,9 +101,18 @@ export interface OpenWithTarget {
   id: string;
   name: string;
   available: boolean;
+  why?: string;
+  within?: string;
 }
 
 export interface TreeWorkspace {
+	listingState?: "discovering" | "indexing" | "ready" | "degraded";
+	listingRevision?: number;
+	countsComplete?: boolean;
+	pendingMetadata?: number;
+	failedMetadata?: number;
+  // Echoed only by kernels that serve globally ordered recent pages.
+  recentOffset?: number;
   root: string;
   name: string;
   workspaceRoots?: string[];
@@ -112,8 +127,7 @@ export interface TreeWorkspace {
   // paging sends neither, and then `sessions` is all there is.
   total?: number;
   archived?: number;
-  // How many rows the request's scope and word match that `sessions` does not
-  // carry. Absent on a kernel that predates it, and then only `total` says.
+  // Matching rows after this page/window. Absent on kernels predating paging.
   remaining?: number;
   sessions: TreeSession[];
 }
@@ -122,13 +136,18 @@ export function workspaceContains(workspace: TreeWorkspace, root: string | undef
   return root !== undefined && (workspace.root === root || !!workspace.workspaceRoots?.includes(root));
 }
 
-// How much of each folder tree() builds: `limit` for all of them (0 is every
-// row), `limits` overriding it per folder root.
+// The sessions a tree request counts, independently of its ordering.
 export type TreeScope = "" | "active" | "archived";
 
-// `scope` says which rows the window counts (active ones, only the archived, or
-// every row) and `q` keeps them to those whose title or name contains it.
+// Ordinary windows bound each project; recent windows page across all projects.
+// `q` filters titles/names and project names before either window is selected.
 export interface TreeWindow {
+	retryMetadata?: boolean;
+  order?: "recent";
+  // Recent pages are global across projects, unlike each project's tree window.
+  offset?: number;
+  hideLegacy?: boolean;
+  // 0 means all rows; `limits` overrides this per project in ordinary windows.
   limit?: number;
   limits?: Record<string, number>;
   scope?: TreeScope;
@@ -137,6 +156,10 @@ export interface TreeWindow {
 
 export function treeQuery(window: TreeWindow | undefined): string {
   const q = new URLSearchParams();
+  if (window?.retryMetadata) q.set("retryMetadata", "1");
+  if (window?.order) q.set("order", window.order);
+  if (window?.offset !== undefined) q.set("offset", String(window.offset));
+  if (window?.hideLegacy) q.set("hideLegacy", "1");
   if (window?.limit !== undefined) q.set("limit", String(window.limit));
   if (window?.limits && Object.keys(window.limits).length > 0) q.set("limits", JSON.stringify(window.limits));
   if (window?.scope) q.set("scope", window.scope);
@@ -159,13 +182,30 @@ export interface HistoryHit {
   score: number;
 }
 
+/** What the projection could answer for, in the counters the kernel already
+ *  keeps. A source it could not read is left out of the hits, so this is the
+ *  only thing that tells that answer apart from a genuinely empty one. */
+export interface HistoryIndex {
+  state: string;
+  indexed: number;
+  total: number;
+  failed: number;
+  partial: boolean;
+  reason?: "failed" | "building";
+}
+
+export interface HistorySearch {
+  hits: HistoryHit[];
+  index: HistoryIndex;
+}
+
 export interface HubPort extends SharePort {
   runtimes(): Promise<RuntimeView[]>;
-  open(req: { root?: string; sessionPath?: string }): Promise<RuntimeView>;
+  open(req: { root?: string; sessionPath?: string; agentComposition?: string }): Promise<RuntimeView>;
   close(id: string): Promise<void>;
   tree(window?: TreeWindow): Promise<TreeWorkspace[]>;
   /** Conversations, in every workspace, that say these words. */
-  searchHistory(query: string): Promise<HistoryHit[]>;
+  searchHistory(query: string): Promise<HistorySearch>;
   onTreeChanged(listener: () => void): () => void;
   addWorkspace(path: string): Promise<TreeWorkspace>;
   removeWorkspace(path: string): Promise<void>;
@@ -186,6 +226,9 @@ export interface HubPort extends SharePort {
   archiveSession(path: string, archived: boolean, host?: string): Promise<void>;
   // Tells the kernel which conversations automatic archiving must leave alone.
   pinSession(path: string, pinned: boolean, host?: string): Promise<void>;
+  // Clears one saved conversation's unread mark without opening it; a remote host
+  // that predates the route refuses and the caller reports it.
+  markSessionRead(path: string, host?: string): Promise<void>;
   // Adds pins made before the kernel kept them. The first call also opens the
   // gate: until then the kernel archives nothing on its own.
   syncPins(paths: string[]): Promise<void>;
@@ -193,6 +236,7 @@ export interface HubPort extends SharePort {
   autoNameSession(path: string): Promise<{ title: string }>;
   exportSession(path: string): Promise<{ name: string; content: string }>;
   importLegacySessions(path: string, workspace: string): Promise<LegacyImport>;
+  importNativeSession(file: Blob, workspace: string): Promise<{ path: string }>;
   // The host book with each link's state, or null where this kernel refuses
   // remote panes outright — a page served to a browser, rather than the window.
   // Null is what lets the sidebar leave the whole section out instead of
@@ -200,10 +244,10 @@ export interface HubPort extends SharePort {
   remoteHosts(): Promise<RemoteHost[] | null>;
   // Opens a pane on another machine. Slow the first time — the kernel may be
   // installing itself over there — so the caller polls remoteHosts for the step.
-  openRemote(req: { host: string; workspace?: string; sessionPath?: string }): Promise<RuntimeView>;
+  openRemote(req: { host: string; workspace?: string; sessionPath?: string; agentComposition?:string }): Promise<RuntimeView>;
   // The far machine's own workspaces, or null while nothing is open on it:
   // there is no kernel over there to ask until a pane puts one there.
-  remoteTree(host: string): Promise<TreeWorkspace[] | null>;
+  remoteTree(host: string, window?: TreeWindow): Promise<TreeWorkspace[] | null>;
   // Erases a conversation on that machine; its kernel decides whether it may.
   removeRemoteSession(host: string, path: string): Promise<void>;
   // Folders on the far machine, read over the link alone — no kernel has to be
@@ -220,6 +264,8 @@ export interface HubPort extends SharePort {
   removeRemoteWorkspace(host: string, path: string): Promise<void>;
   saveRemoteHost(entry: RemoteHostEdit): Promise<void>;
   removeRemoteHost(name: string): Promise<void>;
+  // Puts a machine before another in the book, or last when before is empty.
+  placeRemoteHost(name: string, before: string): Promise<void>;
   // ssh_config aliases this machine can already reach and the book has not
   // taken yet. Filling it by hand when the addresses are written down next
   // door is the step people skip.
@@ -315,8 +361,8 @@ export class SseHub implements HubPort {
     return (await res.json()) as RuntimeView[];
   }
 
-  open(req: { root?: string; sessionPath?: string }) {
-    return this.post<RuntimeView>("/runtimes", { root: req.root ?? "", sessionPath: req.sessionPath ?? "" });
+  open(req: { root?: string; sessionPath?: string; agentComposition?: string }) {
+    return this.post<RuntimeView>("/runtimes", { root: req.root ?? "", sessionPath: req.sessionPath ?? "", agentComposition: req.agentComposition });
   }
 
   async close(id: string) {
@@ -335,11 +381,12 @@ export class SseHub implements HubPort {
   }
 
   tree(window?: TreeWindow) {
-    return this.get<TreeWorkspace[]>("/tree" + treeQuery(window));
+    const query = treeQuery(window);
+    return this.get<TreeWorkspace[]>("/tree" + query + (query ? "&" : "?") + "progressive=1");
   }
 
   searchHistory(query: string) {
-    return this.get<HistoryHit[]>("/history/search?q=" + encodeURIComponent(query));
+    return this.get<HistorySearch>("/history/search?q=" + encodeURIComponent(query));
   }
 
   addWorkspace(path: string) {
@@ -396,6 +443,10 @@ export class SseHub implements HubPort {
     await this.post<void>(host ? `/remotes/${encodeURIComponent(host)}/sessions/pin` : "/tree/sessions/pin", { path, pinned });
   }
 
+  async markSessionRead(path: string, host?: string) {
+    await this.post<void>(host ? `/remotes/${encodeURIComponent(host)}/sessions/viewed` : "/tree/sessions/viewed", { path });
+  }
+
   async syncPins(paths: string[]) {
     await this.post<void>("/tree/sessions/pins", { paths });
   }
@@ -416,6 +467,16 @@ export class SseHub implements HubPort {
     return this.post<LegacyImport>("/tree/sessions/import-legacy", { path, workspace });
   }
 
+  async importNativeSession(file: Blob, workspace: string): Promise<{ path: string }> {
+    const path = `/tree/sessions/import-native?${new URLSearchParams({ workspace })}`;
+    const response = await fetch(path, {
+      method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json" }, body: file,
+    });
+    if (!response.ok) await SseHub.fail(path, response);
+    return await response.json() as { path: string };
+  }
+
   async remoteHosts() {
     const res = await fetch("/remotes", { credentials: "same-origin" });
     // Not an error to report: this kernel does not do remote panes, or answers
@@ -425,11 +486,11 @@ export class SseHub implements HubPort {
     return (await res.json()) as RemoteHost[];
   }
 
-  openRemote(req: { host: string; workspace?: string; sessionPath?: string }) {
+  openRemote(req: { host: string; workspace?: string; sessionPath?: string; agentComposition?:string }) {
     return this.dial((operationId) =>
       this.post<RuntimeView>(
         "/remotes/open",
-        { host: req.host, workspace: req.workspace ?? "", sessionPath: req.sessionPath ?? "" },
+        { host: req.host, workspace: req.workspace ?? "", sessionPath: req.sessionPath ?? "", agentComposition: req.agentComposition },
         operationId,
       ),
     );
@@ -439,8 +500,8 @@ export class SseHub implements HubPort {
     await this.post<void>(`/remotes/${encodeURIComponent(host)}/sessions/remove`, { path });
   }
 
-  async remoteTree(host: string) {
-    const path = `/remotes/${encodeURIComponent(host)}/tree`;
+  async remoteTree(host: string, window?: TreeWindow) {
+    const path = `/remotes/${encodeURIComponent(host)}/tree` + treeQuery(window);
     const res = await fetch(path, { credentials: "same-origin" });
     if (!res.ok) await SseHub.fail(path, res);
     return (await res.json()) as TreeWorkspace[];
@@ -473,6 +534,10 @@ export class SseHub implements HubPort {
 
   async removeRemoteHost(name: string) {
     await this.post<void>("/remotes/remove", { name });
+  }
+
+  async placeRemoteHost(name: string, before: string) {
+    await this.post<void>(`/remotes/${encodeURIComponent(name)}/place`, { before });
   }
 
   remoteCandidates() {

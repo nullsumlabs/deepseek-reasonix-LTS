@@ -2,6 +2,8 @@
 // the app learns which shell it is running in. Electron exposes a preload
 // bridge; a browser tab has none, and answers for itself.
 
+import type { FeedbackProcessMemory } from "./feedback";
+
 export type Shell = "electron" | "browser";
 
 export interface HostInfo {
@@ -22,6 +24,26 @@ export interface GraphicsInfo {
   compositing: string;
 }
 
+export interface GlobalShortcutInfo {
+  binding: string;
+  status: "disabled" | "registered" | "invalid" | "unavailable" | "unsupported";
+  error?: "invalid" | "unavailable" | "save" | "quitting";
+}
+
+const unsupportedShortcut: GlobalShortcutInfo = { binding: "", status: "unsupported" };
+
+export interface TextContextMenuRequest {
+  editable: boolean;
+  selected: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  quote: boolean;
+  x: number;
+  y: number;
+}
+
+export type TextContextMenuResult = "quote" | "undo" | "redo" | "selectAll" | "";
+
 export interface HostPort {
   /** Whether this page runs inside the desktop shell, as opposed to a browser
    *  tab, where the browser's own keys (zoom among them) are the reader's. */
@@ -31,6 +53,7 @@ export interface HostPort {
   toggleMaximiseWindow(): void;
   isWindowMaximised(): Promise<boolean>;
   closeWindow(): void;
+  syncTheme(mode: string, scheme: "light" | "dark"): void;
   /** Whether this shell can hand back a picture of its own window. */
   capturesWindow(): boolean;
   /** A PNG of this window as drawn now; null when the shell cannot or the
@@ -38,6 +61,11 @@ export interface HostPort {
   captureWindow(): Promise<Uint8Array | null>;
   /** How the shell draws this launch; null where it has no say, as in a tab. */
   graphics(): Promise<GraphicsInfo | null>;
+  globalShortcut(): Promise<GlobalShortcutInfo>;
+  setGlobalShortcut(binding: string): Promise<GlobalShortcutInfo>;
+  /** The shell's own processes as a type and two sizes each, for the memory a
+   *  report may carry; empty where there is no shell to ask, as in a tab. */
+  processMemory(): Promise<FeedbackProcessMemory[]>;
   openExternal(url: string): void | Promise<void>;
   setUnreadBadge(unread: boolean): Promise<void>;
   /** Where dropped files live. Empty where the shell cannot say — a browser
@@ -47,6 +75,8 @@ export interface HostPort {
    *  surface at all; "" means they dismissed the dialog, which is an answer. */
   saveText(name: string, content: string): Promise<string | null>;
   saveBytes(name: string, bytes: Uint8Array): Promise<string | null>;
+  /** null means unsupported; "" means dismissal or a standard native action. */
+  showTextContextMenu(request: TextContextMenuRequest): Promise<TextContextMenuResult | null>;
   /** Ask for a directory. null means this shell has no picker at all; "" means
    *  they dismissed it, the same two answers saveText gives. startIn is where
    *  to open: the shell owns the dialog, the kernel owns which workspace runs,
@@ -93,6 +123,11 @@ export interface HostPort {
   answerBrowserLogin(id: string, username: string, password: string): void;
   /** Proceed past the certificate this page was refused for, for this run. */
   trustBrowserCertificate(target: string): Promise<boolean>;
+  /** Whether this shell can let a person point at an element of a page. */
+  picksBrowserElements(): boolean;
+  /** Arm the page's picker and wait for the element pointed at, or for why none was. */
+  pickBrowserElement(target: string, labels: BrowserPickLabels): Promise<BrowserPick>;
+  cancelBrowserPick(target: string): void;
 }
 
 /** Why the shell will not load a typed address: a scheme it never opens, or a
@@ -148,6 +183,22 @@ export interface ViewRect {
   height: number;
 }
 
+/** What the shell reports of an element the person pointed at. */
+export interface PickedElement {
+  selector: string;
+  tagName: string;
+  text?: string;
+  pageUrl?: string;
+  style?: Partial<Record<"color" | "backgroundColor" | "fontSize" | "fontWeight", string>>;
+}
+
+/** The words the page-side hover card draws; the window owns them. */
+export type BrowserPickLabels = Record<"color" | "background" | "font" | "frame" | "shadow", string>;
+
+export type BrowserPickEnd = "escape" | "dismissed" | "timeout" | "hidden" | "navigation" | "gone";
+
+export type BrowserPick = { cancelled: false; element: PickedElement } | { cancelled: true; reason: BrowserPickEnd };
+
 export type BrowserControl = "back" | "forward" | "reload" | "stop";
 
 // The preload bridge. Verbs only: the origin the page was loaded from and the
@@ -160,13 +211,18 @@ interface ElectronBridge {
   toggleMaximiseWindow(): Promise<void>;
   isWindowMaximised(): Promise<boolean>;
   closeWindow(): Promise<void>;
+  syncTheme?(mode: string, scheme: "light" | "dark"): void;
   captureWindow?(): Promise<Uint8Array | null>;
   graphics?(): Promise<GraphicsInfo | null>;
+  globalShortcut?(): Promise<GlobalShortcutInfo | null>;
+  setGlobalShortcut?(binding: string): Promise<GlobalShortcutInfo | null>;
+  processMemory?(): Promise<unknown>;
   openExternal(url: string): Promise<void>;
   setUnreadBadge?(unread: boolean): Promise<void>;
   pathForFile(file: File): string;
   saveText(name: string, content: string): Promise<string>;
   saveBytes(name: string, bytes: Uint8Array): Promise<string>;
+  showTextContextMenu?(request: TextContextMenuRequest): Promise<TextContextMenuResult>;
   pickFolder(startIn: string): Promise<string>;
   revealPath?(base: string, path: string): Promise<Refusal | null>;
   openFile?(base: string, path: string): Promise<Refusal | null>;
@@ -182,6 +238,8 @@ interface ElectronBridge {
   onBrowserLogin?(listener: (ask: BrowserLogin) => void): () => void;
   answerBrowserLogin?(id: string, username: string, password: string): Promise<void>;
   trustBrowserCertificate?(target: string): Promise<boolean>;
+  pickBrowserElement?(target: string, labels: BrowserPickLabels): Promise<BrowserPick>;
+  cancelBrowserPick?(target: string): Promise<boolean>;
 }
 
 const bridge = () => (window as unknown as { reasonixHost?: ElectronBridge }).reasonixHost;
@@ -217,14 +275,29 @@ class ElectronHost implements HostPort {
   closeWindow() {
     void this.api.closeWindow();
   }
+  syncTheme(mode: string, scheme: "light" | "dark") {
+    this.api.syncTheme?.(mode, scheme);
+  }
   capturesWindow() {
     return typeof this.api.captureWindow === "function";
   }
   captureWindow() {
     return this.api.captureWindow?.().then((b) => (b?.byteLength ? new Uint8Array(b) : null)).catch(() => null) ?? Promise.resolve(null);
   }
+  showTextContextMenu(request: TextContextMenuRequest) {
+    return this.api.showTextContextMenu?.(request) ?? Promise.resolve(null);
+  }
   graphics() {
     return this.api.graphics?.().catch(() => null) ?? Promise.resolve(null);
+  }
+  globalShortcut() {
+    return this.api.globalShortcut?.().then(value => value ?? unsupportedShortcut) ?? Promise.resolve(unsupportedShortcut);
+  }
+  setGlobalShortcut(binding: string) {
+    return this.api.setGlobalShortcut?.(binding).then(value => value ?? unsupportedShortcut) ?? Promise.resolve(unsupportedShortcut);
+  }
+  processMemory() {
+    return this.api.processMemory?.().then((rows: unknown) => (Array.isArray(rows) ? (rows as FeedbackProcessMemory[]) : [])).catch(() => []) ?? Promise.resolve([]);
   }
   openExternal(url: string) {
     return this.api.openExternal(url);
@@ -304,6 +377,16 @@ class ElectronHost implements HostPort {
   trustBrowserCertificate(target: string) {
     return this.api.trustBrowserCertificate?.(target) ?? Promise.resolve(false);
   }
+  picksBrowserElements() {
+    return typeof this.api.pickBrowserElement === "function";
+  }
+  pickBrowserElement(target: string, labels: BrowserPickLabels): Promise<BrowserPick> {
+    const gone: BrowserPick = { cancelled: true, reason: "gone" };
+    return this.api.pickBrowserElement?.(target, labels).catch(() => gone) ?? Promise.resolve(gone);
+  }
+  cancelBrowserPick(target: string) {
+    void this.api.cancelBrowserPick?.(target);
+  }
 }
 
 class BrowserHost implements HostPort {
@@ -325,8 +408,21 @@ class BrowserHost implements HostPort {
   captureWindow() {
     return Promise.resolve(null);
   }
+  syncTheme() {}
+  showTextContextMenu() {
+    return Promise.resolve(null);
+  }
   graphics() {
     return Promise.resolve(null);
+  }
+  globalShortcut() {
+    return Promise.resolve(unsupportedShortcut);
+  }
+  setGlobalShortcut() {
+    return Promise.resolve(unsupportedShortcut);
+  }
+  processMemory() {
+    return Promise.resolve([]);
   }
   openExternal(url: string) {
     window.open(url, "_blank", "noopener,noreferrer");
@@ -391,6 +487,13 @@ class BrowserHost implements HostPort {
   trustBrowserCertificate() {
     return Promise.resolve(false);
   }
+  picksBrowserElements() {
+    return false;
+  }
+  pickBrowserElement(): Promise<BrowserPick> {
+    return Promise.resolve({ cancelled: true, reason: "gone" });
+  }
+  cancelBrowserPick() {}
 }
 
 function pick(): HostPort {

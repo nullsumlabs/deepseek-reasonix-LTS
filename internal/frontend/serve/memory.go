@@ -2,6 +2,7 @@ package serve
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -29,6 +30,23 @@ type memoryEntry struct {
 	// fact to the behaviour the user just saw.
 	UsedLastTurn bool   `json:"usedLastTurn,omitempty"`
 	Why          string `json:"why,omitempty"`
+	Galaxy       string `json:"galaxy,omitempty"`
+	Importance   int    `json:"importance,omitempty"`
+	State        string `json:"state,omitempty"`
+	Uses         int    `json:"uses,omitempty"`
+	LastUsedAt   string `json:"lastUsedAt,omitempty"`
+	ClearForDays int    `json:"clearForDays,omitempty"`
+	NoDecay      bool   `json:"noDecay,omitempty"`
+	New          bool   `json:"new,omitempty"`
+}
+
+// unreadableMemory is one fact file that is present but could not be read. It
+// rides beside the readable entries so the panel can say the fact exists
+// instead of showing a store that looks like it never held it.
+type unreadableMemory struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Error string `json:"error"`
 }
 
 // memories lists saved facts with the last turn's recall folded in. Which facts
@@ -38,7 +56,7 @@ func (s *Server) memories(w http.ResponseWriter, r *http.Request) {
 	ctl := s.ctl()
 	set := ctl.Memory()
 	if set == nil {
-		writeJSON(w, map[string]any{"memories": []memoryEntry{}, "recallQuery": ""})
+		writeJSON(w, map[string]any{"memories": []memoryEntry{}, "unreadable": []unreadableMemory{}, "recallQuery": ""})
 		return
 	}
 	recall := ctl.LastMemoryRecall()
@@ -46,14 +64,14 @@ func (s *Server) memories(w http.ResponseWriter, r *http.Request) {
 	for _, hit := range recall.Hits {
 		used[hit.Memory.Name] = strings.TrimSpace(hit.Reason)
 	}
-	raw, err := set.Store.ListAll()
+	report, err := set.Store.ListActive()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	now := time.Now()
-	out := make([]memoryEntry, 0, len(raw))
-	for _, m := range raw {
+	out := make([]memoryEntry, 0, len(report.Facts))
+	for _, m := range report.Facts {
 		reason, hit := used[m.Name]
 		path, err := set.Store.Path(string(memory.NormalizeFactScope(string(m.Scope))) + "/" + m.Name + ".md")
 		if err != nil {
@@ -68,7 +86,14 @@ func (s *Server) memories(w http.ResponseWriter, r *http.Request) {
 			CreatedAt: stamp(m.CreatedAt), UpdatedAt: stamp(m.UpdatedAt),
 			Expired:      !m.ExpiresAt.IsZero() && m.ExpiresAt.Before(now),
 			UsedLastTurn: hit, Why: reason,
+			Galaxy: m.Galaxy, Importance: m.ResolvedImportance(),
+			State: string(m.RetentionState(now)), Uses: m.Uses, LastUsedAt: stamp(m.LastUsedAt),
+			ClearForDays: m.ClearForDays(now), NoDecay: m.NoDecay(), New: m.AwaitingReview(now),
 		})
+	}
+	unreadable := make([]unreadableMemory, 0, len(report.Unreadable))
+	for _, e := range report.Unreadable {
+		unreadable = append(unreadable, unreadableMemory{Name: e.Name(), Path: e.Path, Error: e.Error()})
 	}
 	indexPath, err := set.Store.Path("MEMORY")
 	if err != nil {
@@ -77,6 +102,7 @@ func (s *Server) memories(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{
 		"memories":    out,
+		"unreadable":  unreadable,
 		"recallQuery": recall.Query,
 		"indexPath":   indexPath,
 	})
@@ -99,6 +125,30 @@ func (s *Server) forgetMemory(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) confirmMemory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		missingField(w, "name")
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if s.ctl().Memory() == nil {
+		refuse(w, http.StatusConflict, "memory.unavailable", "memory is not enabled for this session", nil)
+		return
+	}
+	if err := s.ctl().ConfirmMemory(name); err != nil {
+		if errors.Is(err, memory.ErrNoSuchFact) {
+			notFound(w, "memory", name)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func stamp(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -116,6 +166,9 @@ type editable struct {
 	Body        string `json:"body"`
 	Activation  string `json:"activation"`
 	Keywords    string `json:"keywords"`
+	Galaxy      string `json:"galaxy,omitempty"`
+	Importance  int    `json:"importance,omitempty"`
+	Type        string `json:"type,omitempty"`
 }
 
 // saveMemory rewrites one fact in place. The store records it as a new audited
@@ -133,6 +186,14 @@ func (s *Server) saveMemory(w http.ResponseWriter, r *http.Request) {
 		badValue(w, "activation", "relevant, pinned")
 		return
 	}
+	if edit.Importance != 0 && memory.NormalizeImportance(edit.Importance) == 0 {
+		badValue(w, "importance", "1, 2, 3")
+		return
+	}
+	if t := strings.TrimSpace(edit.Type); t != "" && !memory.ValidType(t) {
+		badValue(w, "type", "user, feedback, project, reference, constraint")
+		return
+	}
 	ctl := s.ctl()
 	set := ctl.Memory()
 	if set == nil {
@@ -140,18 +201,27 @@ func (s *Server) saveMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current, found := memory.Memory{}, false
-	facts, err := set.Store.ListAll()
+	report, err := set.Store.ListActive()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	for _, m := range facts {
+	for _, m := range report.Facts {
 		if m.Name == name {
 			current, found = m, true
 			break
 		}
 	}
 	if !found {
+		// The name may belong to a fact that is present but unreadable. Saving
+		// would write over bytes nobody read, so the store must be able to say
+		// which of the two it is.
+		for _, unreadable := range report.Unreadable {
+			if strings.EqualFold(unreadable.Name(), strings.TrimSuffix(name, ".md")) {
+				writeErr(w, http.StatusInternalServerError, unreadable)
+				return
+			}
+		}
 		notFound(w, "memory", name)
 		return
 	}
@@ -161,6 +231,15 @@ func (s *Server) saveMemory(w http.ResponseWriter, r *http.Request) {
 	current.Keywords = strings.TrimSpace(edit.Keywords)
 	if activation != "" {
 		current.Activation = activation
+	}
+	if g := memory.NormalizeGalaxy(edit.Galaxy); g != "" {
+		current.Galaxy = g
+	}
+	if edit.Importance != 0 {
+		current.Importance = edit.Importance
+	}
+	if t := strings.TrimSpace(edit.Type); t != "" {
+		current.Type = memory.NormalizeType(t)
 	}
 	path, err := ctl.SaveMemory(current)
 	if err != nil {

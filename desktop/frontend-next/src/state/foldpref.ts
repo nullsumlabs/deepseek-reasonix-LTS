@@ -1,24 +1,13 @@
-import { createContext, useContext, useRef, useSyncExternalStore } from "react";
+import { createContext, useRef, useSyncExternalStore } from "react";
 import type { Item } from "./session_types";
-import { foldModes, onFoldModesChange, type Fold, type FoldMode, type FoldModes } from "./prefs";
-import { receiptPrefOf, type ReceiptPref, type ReceiptState } from "./receiptpref";
+import { foldModes, onFoldModesChange, showsThinkingPreview, type Fold, type FoldMode, type FoldModes } from "./prefs";
 
 export function useFoldModes(): FoldModes {
   return useSyncExternalStore(onFoldModesChange, foldModes, foldModes);
 }
 
-/** The receipt preference of the kernel this pane talks to; a transcript drawn
- *  outside a pane reads the standalone one. */
-export const ReceiptPrefContext = createContext<ReceiptPref>(receiptPrefOf());
-
-export function useReceiptState(pref?: ReceiptPref): ReceiptState {
-  const own = useContext(ReceiptPrefContext);
-  const source = pref ?? own;
-  return useSyncExternalStore(source.subscribe, source.state, source.state);
-}
-
-export function useShowsReceipt(pref?: ReceiptPref): boolean {
-  return useReceiptState(pref) === "on";
+export function useThinkingPreview(): boolean {
+  return useSyncExternalStore(onFoldModesChange, showsThinkingPreview, showsThinkingPreview);
 }
 
 /** Whether a part starts open under its mode, given whether it is still being

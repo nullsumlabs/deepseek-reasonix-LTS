@@ -49,6 +49,11 @@ type approvalManager struct {
 	// remain authoritative, matching Auto rather than YOLO semantics.
 	planAutoApprove bool
 
+	// onGrantChange runs after a session grant is added or revoked, so the owner
+	// of the conversation can write the answers down. Write-once after
+	// construction.
+	onGrantChange func()
+
 	// persists reports whether an answer can be written down as a rule at all:
 	// without a place to write it, offering it would promise a file nobody has.
 	persists bool
@@ -157,7 +162,7 @@ func (a *approvalManager) preApprovedForDecisionOptions(tool, subject string, ar
 		return a.sessionGrantAllowsLocked(tool, subject)
 	}
 	if requireHuman {
-		return a.posture.mode == ToolApprovalYolo || a.sessionGrantAllowsLocked(tool, subject)
+		return a.requiredHumanAnsweredLocked(tool, subject)
 	}
 	return a.bypassAllowsLocked(tool, subject, args) || a.sessionGrantAllowsLocked(tool, subject)
 }
@@ -165,6 +170,16 @@ func (a *approvalManager) preApprovedForDecisionOptions(tool, subject string, ar
 func (a *approvalManager) preApprovedForRequiredHuman(tool, subject string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.requiredHumanAnsweredLocked(tool, subject)
+}
+
+// requiredHumanAnsweredLocked is whether YOLO or a session grant stands in for
+// the person on a call that needs one. A fresh-human tool is never answered that
+// way: its card says so, and a grant for it is not something the host records.
+func (a *approvalManager) requiredHumanAnsweredLocked(tool, subject string) bool {
+	if requiresFreshApprovalTool(tool) {
+		return false
+	}
 	return a.posture.mode == ToolApprovalYolo || a.sessionGrantAllowsLocked(tool, subject)
 }
 
@@ -216,8 +231,12 @@ func (a *approvalManager) registerDecisionKindWithInput(tool, subject, reason st
 // short-circuit.
 func (a *approvalManager) grantSession(tool, subject string) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.granted[permission.SessionGrantRuleForScope(tool, subject)] = true
+	changed := a.onGrantChange
+	a.mu.Unlock()
+	if changed != nil {
+		changed()
+	}
 }
 
 // SessionAuthorizations is the same-session tool-grant state a controller
@@ -633,7 +652,7 @@ func ParseToolApprovalMode(mode string) (string, bool) {
 // narrow operation in interactive or headless mode.
 func RequiresFreshHumanApprovalTool(tool string) bool {
 	switch tool {
-	case planApprovalTool, memoryRememberTool, memoryForgetTool, permission.ConfirmTool, SandboxEscapeApprovalTool, ManagedConfigWriteApprovalTool, NetworkEgressApprovalTool, PaidSearchApprovalTool, MCPSignInApprovalTool, MCPScopeUpgradeApprovalTool, SettingApprovalTool, SettingElevatedApprovalTool:
+	case planApprovalTool, memoryRememberTool, memoryForgetTool, permission.ConfirmTool, permission.OriginConfirmTool, SandboxEscapeApprovalTool, ManagedConfigWriteApprovalTool, NetworkEgressApprovalTool, PaidSearchApprovalTool, MCPSignInApprovalTool, MCPScopeUpgradeApprovalTool, SettingApprovalTool, SettingElevatedApprovalTool:
 		return true
 	default:
 		return false
@@ -717,15 +736,18 @@ func (a *approvalManager) sessionGrants() []string {
 // not an error and is not a revocation either.
 func (a *approvalManager) revokeSessionGrant(rule string) int {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	n := 0
 	if rule == "" {
-		n := len(a.granted)
+		n = len(a.granted)
 		clear(a.granted)
-		return n
+	} else if a.granted[rule] {
+		delete(a.granted, rule)
+		n = 1
 	}
-	if !a.granted[rule] {
-		return 0
+	changed := a.onGrantChange
+	a.mu.Unlock()
+	if n > 0 && changed != nil {
+		changed()
 	}
-	delete(a.granted, rule)
-	return 1
+	return n
 }

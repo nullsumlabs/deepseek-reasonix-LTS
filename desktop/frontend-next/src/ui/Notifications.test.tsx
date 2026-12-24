@@ -28,12 +28,12 @@ const box = async (answer: NotifyPrefs | null) => {
 describe("the notifications block", () => {
   it("draws nothing where the kernel has no window to notify from", async () => {
     const { view } = await box(null);
-    await waitFor(() => expect(view.container.querySelector("#set-notify")).toBeNull());
+    await waitFor(() => expect(view.container.querySelector('[data-setting="notify"]')).toBeNull());
   });
 
   it("keeps the five occasions as branches of the one switch", async () => {
     const { view } = await box(OWED);
-    await waitFor(() => expect(view.container.querySelector("#set-notify")).not.toBeNull());
+    await waitFor(() => expect(view.container.querySelector('[data-setting="notify"]')).not.toBeNull());
     const branches = [...view.container.querySelectorAll(".lrow.subrow")];
     expect(branches.length).toBe(5);
     // Off, so the branches are drawn as not currently doing anything rather

@@ -14,6 +14,20 @@ export interface ThemeBackground {
   taskOpacity: number;
   overlayStrength: number;
   textGlow?: "default" | "none";
+  surfaceOpacity?: ThemeSurfaceOpacities;
+}
+
+export interface ThemeSurfaceOpacities {
+  light?: ThemeSurfaceOpacity;
+  dark?: ThemeSurfaceOpacity;
+}
+
+export interface ThemeSurfaceOpacity {
+  nav?: number;
+  rail?: number;
+  chrome?: number;
+  side?: number;
+  compose?: number;
 }
 
 // A live backdrop the window draws, rather than a picture it places. Absent on
@@ -80,18 +94,55 @@ export interface Appearance {
   textSize?: number;
   fontUi?: string;
   fontMono?: string;
-  // How far prose may run: "standard" holds it to a reading line length,
-  // "full" lets it use the window. Cards, commands and output are not
-  // governed by it.
+  // Custom width sizes the conversation and composer as a percentage of the pane.
   width?: string;
+  widthPercent?: number;
+  widthRange?: ZoomRange;
   wallpaper?: Wallpaper;
+}
+
+export interface WallpaperLayer {
+  url: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  alpha: number;
+  effects?: string[];
+}
+
+export interface WallpaperAudioTrack {
+  url: string;
+  volume: number;
+  loop: boolean;
 }
 
 export interface Wallpaper {
   // Content-addressed, so the bytes at this address never change.
   url: string;
+  // A picture is drawn as the window's background, a video as an element
+  // behind it; a scene adds its soundtrack and pointer parallax. The kernel
+  // decides which from the type it was uploaded as.
+  kind: "image" | "video" | "scene";
+  // A Wallpaper Engine scene's title and soundtrack, when it has one.
+  title?: string;
+  audio?: string;
+  audios?: string[];
+  audioTracks?: WallpaperAudioTrack[];
+  layers?: WallpaperLayer[];
+  sceneWidth?: number;
+  sceneHeight?: number;
+  parallax?: number;
+  muted?: boolean;
+  volume?: number;
   opacity: number;
   dim: number;
   focusX: number;
   focusY: number;
+}
+
+export interface SceneFolder {
+  project: File;
+  scene: File;
+  preview?: File;
 }

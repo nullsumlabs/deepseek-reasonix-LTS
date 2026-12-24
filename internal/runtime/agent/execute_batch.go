@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"reasonix/internal/contract/delivery"
 	"reasonix/internal/contract/event"
 	"reasonix/internal/contract/provider"
 	"reasonix/internal/contract/tool"
@@ -35,6 +36,20 @@ func (l barrierLevel) covers(mutates, verification bool) bool {
 	return false
 }
 
+// Refusal identities of the calls the host stops before they run, so a window
+// can say why in the reader's language while the model keeps the English text.
+const (
+	CodeBatchSkippedAfterFailedChange = "batch.skipped_after_failed_change"
+	CodeBatchCheckAfterStoppedCall    = "batch.check_after_stopped_call"
+)
+
+func (l barrierLevel) refusalCode() string {
+	if l == barrierVerificationOnly {
+		return CodeBatchCheckAfterStoppedCall
+	}
+	return CodeBatchSkippedAfterFailedChange
+}
+
 // message says which of the two happened: told a modification failed when none
 // ran, a model goes looking for a write it never made.
 func (l barrierLevel) message() string {
@@ -53,6 +68,7 @@ type toolOutcome struct {
 	preview   *event.FileDiff
 	output    string
 	rawOutput string // full original when different from output
+	unbounded string // what the tool returned, whenever bound moved or cut it
 	images    []string
 	videos    []provider.VideoRef
 	blocked   bool
@@ -85,6 +101,17 @@ type toolOutcome struct {
 	execution *tool.ShellExecution
 	// todoEcho marks a todo_write that wrote the list the host already held.
 	todoEcho bool
+}
+
+// keepFull records what the bound replaced: rawOutput for the conversation when
+// it cut the middle, unbounded for a nested caller whenever it changed anything.
+func (o *toolOutcome) keepFull(full string) {
+	if o.truncMsg != "" {
+		o.rawOutput = full
+	}
+	if o.bound.Kind != event.BoundWhole {
+		o.unbounded = full
+	}
 }
 
 // refusedShellExecution describes a shell call the host stopped before launch,
@@ -128,10 +155,9 @@ type batchExecution struct {
 // ordering stays provider-ordered. ToolResult events are emitted after the
 // batch in call order. Images are aligned by index with results.
 func (a *Agent) executeBatch(ctx context.Context, turn *turnRuntime, calls []provider.ToolCall) batchExecution {
-	// The assistant message already stored this slice in Session. Keep execution
-	// state separate so refreshing a dependent preview never mutates shared
-	// session memory outside Session's lock.
-	calls = append([]provider.ToolCall(nil), calls...)
+	// Session owns the original slice; dependent previews and argument preparation
+	// must not mutate it outside the session lock.
+	calls = a.prepareCallBatch(calls)
 	for _, c := range calls {
 		a.emitEagerToolDispatch(ctx, c)
 	}
@@ -141,7 +167,6 @@ func (a *Agent) executeBatch(ctx context.Context, turn *turnRuntime, calls []pro
 	durations := make([]int64, len(calls))
 	startedAt := make([]int64, len(calls))
 	completedStepInBatch := false
-	receiptMark := a.ledgerMark()
 	surfaceWriters := make([]bool, len(calls))
 	run := func(i int) {
 		t, _, ambiguous := a.svc.tools.ResolveCall(calls[i].Name)
@@ -154,7 +179,7 @@ func (a *Agent) executeBatch(ctx context.Context, turn *turnRuntime, calls []pro
 			output := "blocked: only one successful complete_step is allowed per tool-call round. Continue from the newly promoted in_progress todo in the next round instead of batching sign-offs."
 			outcomes[i] = toolOutcome{output: output, blocked: true, errMsg: "blocked: complete_step sign-offs must be serial"}
 			if a.task.ledger != nil {
-				a.task.ledger.Record(evidence.ReceiptFromToolCall(calls[i].Name, json.RawMessage(calls[i].Arguments), false, evidence.ToolFacts{ReadOnly: true}))
+				a.task.ledger.Record(evidence.ReceiptFromToolCall(calls[i].Name, json.RawMessage(calls[i].ExecutionArguments()), false, evidence.ToolFacts{ReadOnly: true}))
 			}
 			durations[i] = time.Since(start).Milliseconds()
 			results[i] = output
@@ -164,7 +189,6 @@ func (a *Agent) executeBatch(ctx context.Context, turn *turnRuntime, calls []pro
 		if p := outcomes[i].preview; p != nil {
 			calls[i].Diff, calls[i].Added, calls[i].Removed = p.Diff, p.Added, p.Removed
 		}
-		recordWorkspaceMutation(a.svc.sink, outcomes[i].workspaceMutation)
 		if outcomes[i].executed {
 			surfaceWriters[i] = outcomes[i].workspaceMutation != nil
 		}
@@ -250,11 +274,11 @@ func (a *Agent) executeBatch(ctx context.Context, turn *turnRuntime, calls []pro
 				t, _, ambiguous := a.svc.tools.ResolveCall(calls[i].Name)
 				known := t != nil && len(ambiguous) == 0
 				readOnly := known && t.ReadOnly()
-				if calls[i].Name == "bash" && permission.BashCommandIsReadOnly(json.RawMessage(calls[i].Arguments)) {
+				if calls[i].Name == "bash" && permission.BashCommandIsReadOnly(json.RawMessage(calls[i].ExecutionArguments())) {
 					readOnly = true
 				}
-				isVerification := calls[i].Name == "bash" && evidence.IsDeliveryVerificationCommand(bashCommandFromArgs(json.RawMessage(calls[i].Arguments)))
-				mutates := evidence.ToolCallMutates(calls[i].Name, json.RawMessage(calls[i].Arguments), readOnly)
+				isVerification := calls[i].Name == "bash" && evidence.IsDeliveryVerificationCommand(bashCommandFromArgs(json.RawMessage(calls[i].ExecutionArguments())))
+				mutates := evidence.ToolCallMutates(calls[i].Name, json.RawMessage(calls[i].ExecutionArguments()), readOnly)
 				if mutates || isVerification {
 					markDependencySkipped(i, barrierFull)
 					// markDependencySkipped fills this index; move on.
@@ -303,12 +327,13 @@ func (a *Agent) executeBatch(ctx context.Context, turn *turnRuntime, calls []pro
 			readOnly = *c.ResolvedReadOnly
 		}
 		tr := event.Tool{
-			ID:           c.ID,
-			Name:         c.Name,
-			Args:         c.Arguments,
-			ResolvedName: c.ResolvedName,
-			CapabilityID: c.CapabilityID,
-			Output:       o.output, Images: o.images, Videos: shownVideos(o.videos, a.nativeVideoModel()),
+			ID:                    c.ID,
+			Name:                  c.Name,
+			Args:                  c.ExecutionArguments(),
+			ArgumentNormalization: c.ArgumentNormalization,
+			ResolvedName:          c.ResolvedName,
+			CapabilityID:          c.CapabilityID,
+			Output:                o.output, Images: o.images, Videos: shownVideos(o.videos, a.nativeVideoModel()),
 			Err: o.errMsg, RefusalCode: o.refusalCode, WorkspaceLease: o.workspaceLease,
 			ReadOnly:   readOnly,
 			Bound:      o.bound,
@@ -316,19 +341,19 @@ func (a *Agent) executeBatch(ctx context.Context, turn *turnRuntime, calls []pro
 			Execution:  toEventShellExecution(o.execution, durations[i]),
 			Issuer:     event.IssuedByModel, Executed: o.executed,
 		}
+		manifest := o.output
+		if o.rawOutput != "" {
+			manifest = o.rawOutput
+		}
+		tr.Deliveries = delivery.Decode(c.ResolvedName, c.CapabilityID, o.errMsg != "" || !o.executed || o.blocked, manifest)
 		if startedAt[i] > 0 {
 			tr.StartedAt = startedAt[i]
 			tr.EndedAt = startedAt[i] + durations[i]
-			if mutation := o.workspaceMutation; mutation != nil {
-				tr.WorkspaceMutation = true
-				tr.WorkspacePaths = append([]string(nil), mutation.Paths...)
-				tr.WorkspaceAllPaths = mutation.AllPaths
-			}
+			attachWorkspaceMutation(&tr, o.workspaceMutation)
 		}
 		a.emitToolCard(ctx, c, tr, o.todoEcho)
 		a.emitToolOutcomeWarnings(o)
 	}
-	a.observeOutcomeShadow(cancelled, receiptMark)
 	images := make([][]string, len(calls))
 	videos := make([][]provider.VideoRef, len(calls))
 	executions := make([]*tool.ShellExecution, len(calls))
@@ -350,7 +375,7 @@ func (a *Agent) executeBatch(ctx context.Context, turn *turnRuntime, calls []pro
 // proxy or an ambiguous target, which fall through to run() so executeOne can
 // resolve the real one and re-apply the barrier before Commit/Execute.
 func (a *Agent) barrierSkip(call provider.ToolCall, level barrierLevel) (toolOutcome, bool) {
-	isVerification := call.Name == "bash" && evidence.IsDeliveryVerificationCommand(bashCommandFromArgs(json.RawMessage(call.Arguments)))
+	isVerification := call.Name == "bash" && evidence.IsDeliveryVerificationCommand(bashCommandFromArgs(json.RawMessage(call.ExecutionArguments())))
 	if !batchCallStaticallySkippable(a, call) || !level.covers(true, isVerification) {
 		return toolOutcome{}, false
 	}
@@ -358,12 +383,12 @@ func (a *Agent) barrierSkip(call provider.ToolCall, level barrierLevel) (toolOut
 	var ex *tool.ShellExecution
 	if call.Name == "bash" {
 		resolved, _, _ := a.svc.tools.ResolveCall(call.Name)
-		ex = refusedShellExecution(resolved, json.RawMessage(call.Arguments), tool.ShellPhaseDependency)
+		ex = refusedShellExecution(resolved, json.RawMessage(call.ExecutionArguments()), tool.ShellPhaseDependency)
 		if isVerification {
 			ex.Verification = tool.ShellVerificationNotRun
 		}
 	}
-	return toolOutcome{output: msg, blocked: true, errMsg: firstLine(msg), execution: ex}, true
+	return toolOutcome{output: msg, blocked: true, errMsg: firstLine(msg), refusalCode: level.refusalCode(), execution: ex}, true
 }
 
 // batchFailureBarrier reports how far a finished call's failure reaches: a
@@ -375,7 +400,7 @@ func batchFailureBarrier(a *Agent, call provider.ToolCall, o toolOutcome) barrie
 	}
 	readOnly := false
 	toolName := call.Name
-	toolArgs := json.RawMessage(call.Arguments)
+	toolArgs := json.RawMessage(call.ExecutionArguments())
 	t, _, ambiguous := a.svc.tools.ResolveCall(call.Name)
 	known := t != nil && len(ambiguous) == 0
 	if known {
@@ -442,14 +467,14 @@ func batchCallStaticallySkippable(a *Agent, call provider.ToolCall) bool {
 		return false
 	}
 	readOnly := t.ReadOnly()
-	if call.Name == "bash" && permission.BashCommandIsReadOnly(json.RawMessage(call.Arguments)) {
+	if call.Name == "bash" && permission.BashCommandIsReadOnly(json.RawMessage(call.ExecutionArguments())) {
 		readOnly = true
 	}
-	isVerification := call.Name == "bash" && evidence.IsDeliveryVerificationCommand(bashCommandFromArgs(json.RawMessage(call.Arguments)))
+	isVerification := call.Name == "bash" && evidence.IsDeliveryVerificationCommand(bashCommandFromArgs(json.RawMessage(call.ExecutionArguments())))
 	if isVerification {
 		return true
 	}
-	return !readOnly || evidence.ToolCallMutates(call.Name, json.RawMessage(call.Arguments), readOnly)
+	return !readOnly || evidence.ToolCallMutates(call.Name, json.RawMessage(call.ExecutionArguments()), readOnly)
 }
 
 type toolCallBatch struct {
@@ -484,7 +509,7 @@ func parallelisable(ctx context.Context, r *tool.Registry, call provider.ToolCal
 	if t == nil || len(ambiguous) > 0 {
 		return false
 	}
-	args := json.RawMessage(call.Arguments)
+	args := json.RawMessage(call.ExecutionArguments())
 	// ReadOnly says a call needs no approval; it does not say the call may share
 	// a batch. A tool that advances host state or reads what an earlier call in
 	// this reply started answers that second question itself.
@@ -539,7 +564,7 @@ launch:
 func scheduleUpToDecision(reg *tool.Registry, calls []provider.ToolCall) ([]provider.ToolCall, int) {
 	for i, c := range calls {
 		t, _, ambiguous := reg.ResolveCall(c.Name)
-		if t != nil && len(ambiguous) == 0 && tool.IsDecisionBarrierCall(t, json.RawMessage(c.Arguments)) {
+		if t != nil && len(ambiguous) == 0 && tool.IsDecisionBarrierCall(t, json.RawMessage(c.ExecutionArguments())) {
 			return calls[:i+1], i
 		}
 	}

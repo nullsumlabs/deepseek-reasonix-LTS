@@ -10,7 +10,7 @@ import { SsePort } from "../port/sse";
 import { WorkbenchPanel } from "./WorkbenchPanel";
 import { unseenPageOpenings } from "./browser_open";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.clear(); });
 
 describe("WorkbenchPanel", () => {
   it("opens workspace files as tabs and saves what was typed in the editor", async () => {
@@ -183,13 +183,14 @@ describe("WorkbenchPanel", () => {
       return EditorView.findFromDOM(element as HTMLElement)!;
     });
     act(() => editor.dispatch({ changes: { from: editor.state.doc.length, insert: "local draft" } }));
+    expect(screen.getByRole("tab", { name: "README.md" }).hasAttribute("data-dirty")).toBe(true);
     const plus = container.querySelector<HTMLButtonElement>(".workbench-new")!;
     await user.click(plus);
     expect(screen.getByRole("group", { name: "开始" })).toBeTruthy();
     expect(document.activeElement?.getAttribute("data-action")).toBe("workbench.launch-files");
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["README.md", "新标签"]);
     expect(open).not.toHaveBeenCalled();
-    expect((screen.getByRole("button", { name: /^改动/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "资源管理器" }).querySelector("small")).toBeNull();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("group", { name: "开始" })).toBeNull();
     expect(document.activeElement).toBe(plus);
@@ -207,23 +208,29 @@ describe("WorkbenchPanel", () => {
     expect(editor.state.doc.toString()).toContain("local draft");
   });
 
-  it("leaves new-tab choice through Files, Changes or an existing browser", async () => {
+  it("uses one explorer entry for browsing and searching, and preserves existing browser tabs", async () => {
     const user = userEvent.setup();
     const port = new MockPort();
     const open = vi.spyOn(port, "browserOpen");
     const page = { id: "b1", target: "t1", url: "https://example.com", title: "Existing page", active: true };
+    const files = vi.spyOn(port, "workspaceFiles");
     const { container } = render(<WorkbenchPanel port={port} tabs={[page]} manual shown scheme="light" changes={[{ path: "README.md", status: "M" }]} onCloseManual={vi.fn()} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
     const plus = container.querySelector<HTMLButtonElement>(".workbench-new")!;
     await user.click(plus);
+    expect(container.querySelector('[data-action="workbench.launch-find"]')).toBeNull();
     await user.click(container.querySelector('[data-action="workbench.launch-files"]')!);
     expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
+    const search = container.querySelector<HTMLInputElement>(".workbench-search input")!;
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    await user.type(search, "README");
+    await waitFor(() => expect(files).toHaveBeenLastCalledWith("", "README", false));
+    await user.click(container.querySelector('[data-action="workbench.clear-search"]')!);
+    await waitFor(() => expect(files).toHaveBeenLastCalledWith("", "", false));
     await user.click(plus);
-    await user.click(container.querySelector('[data-action="workbench.launch-changes"]')!);
-    expect(screen.getByRole("tab", { name: "README.md" }).getAttribute("aria-selected")).toBe("true");
-    await user.click(plus);
+    expect(screen.getByRole("tab", { name: "新标签" }).getAttribute("aria-selected")).toBe("true");
     await user.click(screen.getByRole("tab", { name: "Existing page" }).querySelector("button")!);
     expect(screen.queryByRole("group", { name: "开始" })).toBeNull();
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -345,20 +352,21 @@ describe("WorkbenchPanel", () => {
     render(<WorkbenchPanel {...props} tabs={[]} />);
     expect(screen.getByRole("group", { name: "开始" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "浏览器" })).toBeNull();
-    expect((screen.getByRole("button", { name: /^改动/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "资源管理器" }).querySelector("small")).toBeNull();
     await user.click(screen.getByRole("button", { name: "浏览器" }));
     expect(screen.getByRole("tab", { name: "浏览器" })).toBeTruthy();
     expect(screen.queryByRole("group", { name: "开始" })).toBeNull();
   });
 
-  it("opens the file explorer from the launcher and the first change from the changes entry", async () => {
+  it("opens the file explorer from the launcher, which carries the session's change count", async () => {
     const user = userEvent.setup();
     const changes = [{ path: "a.txt", status: "M" }] as never;
     const props = { port: new MockPort(), manual: true, shown: false, scheme: "dark" as const, changes, onCloseManual: vi.fn(), onSurfaces: vi.fn(), onExternal: vi.fn() };
-    render(<WorkbenchPanel {...props} tabs={[]} />);
-    await user.click(screen.getByRole("button", { name: /^改动/ }));
-    expect(await screen.findByRole("tab", { name: /a\.txt/ })).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "开始" })).toBeNull();
+    const { container } = render(<WorkbenchPanel {...props} tabs={[]} />);
+    expect(screen.getByRole("button", { name: "资源管理器" }).querySelector("small")!.textContent).toBe("1");
+    expect(container.querySelector(".workbench-files-count")!.textContent).toBe("1");
+    await user.click(screen.getByRole("button", { name: "资源管理器" }));
+    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
   });
 
   it("gives way to the agent's page, with no launcher over it", () => {
@@ -370,7 +378,7 @@ describe("WorkbenchPanel", () => {
     expect(screen.getByRole("tab", { name: "百度热搜" }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("keeps the column while another tab is open, and folds it with the last", async () => {
+  it("keeps the column while another tab is open, and offers a new tab with the last", async () => {
     const user = userEvent.setup();
     const onCloseManual = vi.fn();
     const pages = [
@@ -382,7 +390,8 @@ describe("WorkbenchPanel", () => {
     expect(onCloseManual).not.toHaveBeenCalled();
     expect(screen.getByRole("tab", { name: "My page" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "关闭 My page" }));
-    expect(onCloseManual).toHaveBeenCalledTimes(1);
+    expect(onCloseManual).not.toHaveBeenCalled();
+    expect(screen.getByRole("group", { name: "开始" })).toBeTruthy();
   });
 
   it("keeps the column when its last tab closes while the explorer is open", async () => {
@@ -392,6 +401,64 @@ describe("WorkbenchPanel", () => {
     const { container } = render(<WorkbenchPanel port={new MockPort()} tabs={[page]} manual shown={false} scheme="dark" changes={[]} onCloseManual={onCloseManual} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
     await user.click(screen.getByRole("button", { name: "文件" }));
     await user.click(screen.getByRole("button", { name: "关闭 My page" }));
+    expect(onCloseManual).not.toHaveBeenCalled();
+    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
+  });
+
+  // The launcher draws a "文件" card as well as the toolbar toggle, so the
+  // toolbar button is named by its action rather than its label.
+  it("keeps the explorer beside a file opened from it, and after that file is closed", async () => {
+    const user = userEvent.setup();
+    const onCloseManual = vi.fn();
+    const { container } = render(<WorkbenchPanel port={new MockPort()} tabs={[]} manual={false} shown scheme="light" changes={[]} onCloseManual={onCloseManual} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
+
+    await user.click(container.querySelector<HTMLElement>('[data-action="workbench.files"]')!);
+    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
+
+    await user.click(await screen.findByRole("button", { name: "README.md" }));
+    expect(screen.getByRole("tab", { name: "README.md" })).toBeTruthy();
+    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "关闭 README.md" }));
+    expect(onCloseManual).not.toHaveBeenCalled();
+    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
+  });
+
+  it("leaves the explorer as it was when the file picked from it is closed over another tab", async () => {
+    const user = userEvent.setup();
+    const onCloseManual = vi.fn();
+    const page = { id: "b1", target: "t1", url: "https://example.com", title: "My page", active: false };
+    const { container } = render(<WorkbenchPanel port={new MockPort()} tabs={[page]} manual={false} shown scheme="light" changes={[]} onCloseManual={onCloseManual} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
+
+    await user.click(container.querySelector<HTMLElement>('[data-action="workbench.files"]')!);
+    await user.click(await screen.findByRole("button", { name: "README.md" }));
+    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "关闭 README.md" }));
+    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
+    expect(onCloseManual).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: "My page" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("keeps the column when every browser tab is closed at once beside an explorer file", async () => {
+    const user = userEvent.setup();
+    const onCloseManual = vi.fn();
+    const pages = [
+      { id: "b1", target: "t1", url: "https://top.baidu.com", title: "Agent page", active: false },
+      { id: "b2", target: "t2", url: "https://example.com", title: "My page", active: false },
+    ];
+    const { container } = render(<WorkbenchPanel port={new MockPort()} tabs={pages} manual={false} shown scheme="light" changes={[]} onCloseManual={onCloseManual} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
+
+    await user.click(container.querySelector<HTMLElement>('[data-action="workbench.files"]')!);
+    await user.click(await screen.findByRole("button", { name: "README.md" }));
+    expect(screen.getByRole("tab", { name: "README.md" })).toBeTruthy();
+
+    await user.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "My page" }) });
+    await user.click(await screen.findByRole("menuitem", { name: "关闭全部浏览器标签" }));
+
+    expect(screen.queryByRole("tab", { name: "My page" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Agent page" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "README.md" })).toBeTruthy();
     expect(onCloseManual).not.toHaveBeenCalled();
     expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
   });
@@ -441,13 +508,13 @@ describe("WorkbenchPanel", () => {
     localStorage.removeItem("rx-show-hidden-files");
   });
 
-  it("shows the file that was picked from the list rather than leaving the list over it", async () => {
+  it("shows the file picked from the list and keeps the list beside it", async () => {
     const user = userEvent.setup();
     const { container } = render(<WorkbenchPanel port={new MockPort()} tabs={[]} manual={false} shown scheme="light" changes={[]} onCloseManual={vi.fn()} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
     await user.click(screen.getAllByRole("button", { name: "文件" })[0]);
     expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
     await user.click(await screen.findByRole("button", { name: "README.md" }));
-    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(false);
+    expect(container.querySelector(".workbench-body")?.hasAttribute("data-files")).toBe(true);
     expect(screen.getByRole("tab", { name: "README.md" }).getAttribute("aria-selected")).toBe("true");
   });
 
@@ -541,18 +608,22 @@ describe("WorkbenchPanel", () => {
 
     // From the keyboard: the menu key reports no pointer, and the item takes focus.
     fireEvent.contextMenu(screen.getByRole("button", { name: "README.md" }), { clientX: 0, clientY: 0 });
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "在系统文件管理器中显示" }));
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "复制引用" }));
+    const target = screen.getByRole("menuitem", { name: "在系统文件管理器中显示" });
+    for (let i = 0; i < screen.getAllByRole("menuitem").length && document.activeElement !== target; i++) await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(target);
     await user.keyboard("{Enter}");
     expect(reveal).toHaveBeenLastCalledWith("README.md");
   });
 
-  it("shows the open file in the system file manager from the file's own toolbar", async () => {
+  it("shows the open file in the system file manager from the file's own menu", async () => {
     const user = userEvent.setup();
     const port = new MockPort();
     const reveal = vi.spyOn(port, "revealInFileManager");
     render(<WorkbenchPanel port={port} tabs={[]} manual={false} shown scheme="light" changes={[]} onCloseManual={vi.fn()} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
     await user.click(await screen.findByRole("button", { name: "README.md" }));
-    await user.click(await screen.findByRole("button", { name: "在系统文件管理器中显示此文件" }));
+    await user.click(await screen.findByRole("button", { name: "更多" }));
+    await user.click(await screen.findByRole("menuitem", { name: /系统文件管理器|访达|文件资源管理器/ }));
     expect(reveal).toHaveBeenLastCalledWith("README.md");
   });
 
@@ -564,7 +635,8 @@ describe("WorkbenchPanel", () => {
     );
     render(<WorkbenchPanel port={port} tabs={[]} manual={false} shown scheme="light" changes={[]} onCloseManual={vi.fn()} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
     await user.click(await screen.findByRole("button", { name: "README.md" }));
-    await user.click(await screen.findByRole("button", { name: "在系统文件管理器中显示此文件" }));
+    await user.click(await screen.findByRole("button", { name: "更多" }));
+    await user.click(await screen.findByRole("menuitem", { name: /系统文件管理器|访达|文件资源管理器/ }));
     expect((await screen.findByRole("alert")).textContent).toBe("这个内核不在本机，没法在系统文件管理器中显示它的文件。");
   });
 
@@ -574,7 +646,8 @@ describe("WorkbenchPanel", () => {
     render(<WorkbenchPanel port={port} tabs={[]} manual={false} shown scheme="light" changes={[]} remote onCloseManual={vi.fn()} onSurfaces={vi.fn()} onExternal={vi.fn()} />);
     await user.click(await screen.findByRole("button", { name: "README.md" }));
     await screen.findByRole("button", { name: "保存" });
-    expect(screen.queryByRole("button", { name: "在系统文件管理器中显示此文件" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "更多" }));
+    expect(screen.queryByRole("menuitem", { name: /系统文件管理器|访达|文件资源管理器/ })).toBeNull();
   });
 
   it("offers no way to reveal a remote workspace's paths on this machine", async () => {

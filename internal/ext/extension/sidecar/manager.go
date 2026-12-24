@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -108,9 +109,11 @@ func OnCrash(f func(pluginID string, err error)) {
 // alone. It implements io.Closer so the kernel's RuntimeSet can retire it
 // with its controller generation.
 type Manager struct {
-	mu      sync.Mutex
-	clients map[string]*Client
-	closed  bool
+	lazy         *lazyPackages
+	mu           sync.Mutex
+	clients      map[string]*Client
+	closed       bool
+	privateRoots []string
 	// planAdopted records clients moved from a previous manager during
 	// StartPackagesWithPlan (Unchanged). RollbackPlanStart reattaches only
 	// these; newly started Added/Reloaded clients are closed by m.Close().
@@ -230,14 +233,32 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	m.closed = true
+	var pending []<-chan struct{}
+	if m.lazy != nil {
+		m.lazy.cancel()
+		for _, start := range m.lazy.pending {
+			pending = append(pending, start.done)
+		}
+	}
 	clients := make([]*Client, 0, len(m.clients))
 	for _, client := range m.clients {
 		clients = append(clients, client)
 	}
+	if m.lazy != nil {
+		for client := range m.lazy.retired {
+			clients = append(clients, client)
+		}
+		m.lazy.retired = nil
+	}
 	m.clients = nil
 	m.planAdopted = nil
+	privateRoots := m.privateRoots
+	m.privateRoots = nil
 	m.mu.Unlock()
 
+	for _, done := range pending {
+		<-done
+	}
 	var wg sync.WaitGroup
 	for _, client := range clients {
 		wg.Add(1)
@@ -247,6 +268,9 @@ func (m *Manager) Close() error {
 		}(client)
 	}
 	wg.Wait()
+	for _, root := range privateRoots {
+		_ = os.RemoveAll(root)
+	}
 	return nil
 }
 

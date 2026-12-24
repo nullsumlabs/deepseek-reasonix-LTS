@@ -5,11 +5,11 @@ var (
 	openRouterModels = []string{
 		"deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro",
 		"openai/gpt-6-sol", "google/gemini-3.8-flash",
-		"moonshotai/kimi-k3", "z-ai/glm-5.2", "qwen/qwen3.7-max", "minimax/minimax-m3",
+		"moonshotai/kimi-k3", "z-ai/glm-5.2", "qwen/qwen3.7-max", "minimax/minimax-m3.1-flash:free", "minimax/minimax-m3",
 	}
 	openRouterVisionModels = []string{
 		"openai/gpt-6-sol", "google/gemini-3.8-flash",
-		"moonshotai/kimi-k3", "minimax/minimax-m3",
+		"moonshotai/kimi-k3", "minimax/minimax-m3.1-flash:free", "minimax/minimax-m3",
 	}
 	openAIModels       = []string{"gpt-6-sol", "gpt-6-astra", "gpt-6-luna"}
 	openAIWindow       = 1_050_000
@@ -30,6 +30,8 @@ func openRouterAttributionHeaders() map[string]string {
 var globalProviderPresets = []ProviderPreset{
 	{
 		ID:          "openrouter",
+		Vendor:      "openrouter",
+		Relay:       true,
 		Label:       "OpenRouter",
 		Description: "OpenRouter multi-model gateway: DeepSeek, GPT, Gemini, Kimi, GLM, Qwen and MiniMax behind one key.",
 		KeyEnv:      "OPENROUTER_API_KEY",
@@ -44,10 +46,16 @@ var globalProviderPresets = []ProviderPreset{
 			BalanceURL:    "https://openrouter.ai/api/v1/credits",
 			ContextWindow: 1_000_000,
 			Headers:       openRouterAttributionHeaders(),
+			ModelOverrides: map[string]ProviderModelOverride{
+				"minimax/minimax-m3.1-flash:free": {
+					ContextWindow: 1000000, SupportedEfforts: []string{"low", "medium", "high", "xhigh", "max"}, DefaultEffort: "max",
+				},
+			},
 		}},
 	},
 	{
 		ID:          "openai",
+		Vendor:      "openai",
 		Label:       "OpenAI",
 		Description: "OpenAI Responses API for the GPT-6 family.",
 		KeyEnv:      "OPENAI_API_KEY",
@@ -68,6 +76,7 @@ var globalProviderPresets = []ProviderPreset{
 	},
 	{
 		ID:          "gemini",
+		Vendor:      "google",
 		Label:       "Google Gemini",
 		Description: "Gemini Developer API through its OpenAI-compatible endpoint.",
 		KeyEnv:      "GEMINI_API_KEY",
@@ -84,6 +93,7 @@ var globalProviderPresets = []ProviderPreset{
 	},
 	{
 		ID:          "volcengine-coding-plan",
+		Vendor:      "volcengine",
 		Label:       "Volcengine Ark Coding Plan",
 		Description: "Volcengine Ark Coding Plan (OpenAI-compatible); ark-code-latest follows the model chosen in the Ark console.",
 		KeyEnv:      "ARK_API_KEY",

@@ -26,6 +26,7 @@ func (h *Hub) Close(id string) error {
 
 	if rt.Local() {
 		rt.Server.preparations.close()
+		rt.Server.terminals.CloseAll()
 		rt.Server.bindMu.Lock()
 		defer rt.Server.bindMu.Unlock()
 	}
@@ -55,6 +56,7 @@ func (h *Hub) Close(id string) error {
 
 // Shutdown closes every runtime, newest first.
 func (h *Hub) Shutdown() {
+	defer h.closeLegacyListings()
 	for _, view := range h.List() {
 		if err := h.Close(view.ID); err != nil {
 			slog.Warn("serve: close runtime", "id", view.ID, "err", err)

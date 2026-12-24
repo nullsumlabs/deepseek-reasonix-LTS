@@ -11,8 +11,19 @@ import { openPage, observePageTabs } from "./browser_open";
 import { useBrowserSelection } from "./useBrowserSelection";
 import { useColumnOpening } from "./useColumnOpening";
 import { WorkbenchLauncher } from "./WorkbenchLauncher";
-import { AgentBrowserPanel, ManualBrowserPanel, UNREAD_TABS } from "./BrowserPanel";
-import { DiffView } from "./cards/DiffView";
+import { WorkbenchStatus } from "./WorkbenchStatus";
+import { WorkbenchFileTree } from "./WorkbenchFileTree";
+import { WorkbenchChangesPage } from "./WorkbenchChangesPage";
+import { UnifiedDiff } from "./UnifiedDiff";
+import { leave, slideAway, useEnteringTabs, useOpenSlide, useOverflowTabs, useSwitchFade } from "./workbench_motion";
+import { WorkbenchTabOverflow } from "./WorkbenchTabOverflow";
+import { WorkbenchCloseAsk } from "./WorkbenchCloseAsk";
+import { WorkbenchState } from "./WorkbenchState";
+import { AgentBrowserPanel, UNREAD_TABS } from "./BrowserPanel";
+import { ManualBrowsers } from "./ManualBrowsers";
+import { WorkbenchTabIcon } from "./WorkbenchTabIcon";
+import { WorkbenchTerminals } from "./WorkbenchTerminals";
+import { useTerminalTabs } from "./useTerminalTabs";
 import { useOnBump } from "./useOnBump";
 import { StudioIcon } from "./StudioIcon";
 import { LazyMarkdown } from "./LazyMarkdown";
@@ -25,85 +36,30 @@ import { useTabNames } from "./useTabNames";
 import { useTabClose } from "./useTabClose";
 import { BrowserTabMenu } from "./BrowserTabMenu";
 import { WorkbenchFileMenu, type FileMenu } from "./WorkbenchFileMenu";
-import { WorkbenchSelectionMenu, type SelectionMenu } from "./WorkbenchSelectionMenu";
-import { WorkbenchChanges } from "./WorkbenchChanges";
-import { WorkbenchHistory } from "./WorkbenchHistory";
+import { useWorkbenchTextMenu } from "./useWorkbenchTextMenu";
+import { WorkbenchGit } from "./WorkbenchGit";
+import { useGitRepos } from "./useGitRepos";
 import { WorkbenchExplorerHead } from "./WorkbenchExplorerHead";
 import { WorkbenchFileBar, type FileMode } from "./WorkbenchFileBar";
 import { OpenWithMenu } from "./OpenWithMenu";
 import type { HubPort } from "../port/hub";
 import { useHtmlPreview } from "./useHtmlPreview";
 import { setShowsHiddenFiles, showsHiddenFiles } from "../state/prefs";
-import { useCommitCard } from "./CommitCard";
-import { BrowserWideToggle } from "./BrowserWideToggle";
 import { BrowserFullToggle } from "./BrowserFullToggle";
-import { WorkspaceImage, isWorkspaceImage } from "./WorkspaceImage";
+import { documentView, sourceView } from "./document/registry";
+import { TooltipButton } from "./TooltipButton";
+import { documentState, type DocumentViewState } from "./document/viewState";
+const DocumentPreview = lazy(() => import("./document/DocumentPreview"));
 
 // The editor and its grammars load with the first file opened, not with Studio.
 const CodeEditor = lazy(() => import("./CodeEditor"));
 
-type TreeRow = {
-  kind: "folder" | "file";
-  path: string;
-  name: string;
-  depth: number;
-};
-
-/** Folders first at every level, with the tree still reading as a tree. Sorting
- *  flat paths as text interleaves `bin/` with `boot.test.exe`, because text is
- *  the only thing it compares. Segment by segment, whichever row is a directory
- *  where the two paths part wins there, and its children stay under it. */
-function before(a: TreeRow, b: TreeRow): number {
-  const x = a.path.split("/"), y = b.path.split("/");
-  for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    if (x[i] === y[i]) continue;
-    const dirs = [i < x.length - 1 || a.kind === "folder", i < y.length - 1 || b.kind === "folder"];
-    return dirs[0] === dirs[1] ? x[i].localeCompare(y[i]) : dirs[0] ? -1 : 1;
-  }
-  return x.length - y.length;
-}
-
-function treeRows(
-  files: string[],
-  directories: string[],
-  query: string,
-  closed: Set<string>,
-): TreeRow[] {
-  const matches = query
-    ? files.filter((path) =>
-        path.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
-      )
-    : files;
-  const folders = new Set<string>(directories);
-  for (const path of matches)
-    for (let i = 1, bits = path.split("/"); i < bits.length; i++)
-      folders.add(bits.slice(0, i).join("/"));
-  const hidden = (path: string) =>
-    [...closed].some(
-      (folder) => path === folder || path.startsWith(`${folder}/`),
-    );
-  const rows: TreeRow[] = [...folders]
-    .filter(
-      (path) => ![...closed].some((parent) => path.startsWith(`${parent}/`)),
-    )
-    .map((path) => ({
-      kind: "folder",
-      path,
-      name: path.split("/").at(-1)!,
-      depth: path.split("/").length - 1,
-    }));
-  rows.push(
-    ...matches
-      .filter((path) => !hidden(path.split("/").slice(0, -1).join("/")))
-      .map((path) => ({
-        kind: "file" as const,
-        path,
-        name: path.split("/").at(-1)!,
-        depth: path.split("/").length - 1,
-      })),
-  );
-  return rows.sort(before);
-}
+import { treeRows } from "./workbench_tree";
+import { ExplorerResize } from "./ExplorerResize";
+import { AgentRunView } from "./AgentRunView";
+import { JobRunView } from "./JobRunView";
+import { useAgentTabs, type AgentRequest } from "./useAgentTabs";
+import { readRecentFiles, rememberFile } from "./recentFiles";
 
 export function WorkbenchPanel({
   port,
@@ -119,16 +75,25 @@ export function WorkbenchPanel({
   workspaceRoot = "",
   hub,
   revealChanges = 0,
+  revealFiles = 0,
   toggleFiles = 0,
   onCloseManual,
+  onDismiss,
   onSurfaces,
+  onActiveFile,
   onExternal,
   onAddToChat,
   onQuoteSelection,
-  wideMode,
+  onSettings,
   fullMode,
   fileRequest,
+  agentRequest,
+  onShowCall,
+  terminalRequest = 0,
 }: {
+  onShowCall?: (callId: string) => void;
+  // Counts the presses that ask for a terminal.
+  terminalRequest?: number;
   port: AgentPort;
   tabs: BrowserTab[];
   manual: boolean;
@@ -148,18 +113,24 @@ export function WorkbenchPanel({
   workspaceRoot?: string;
   hub?: Pick<HubPort, "openWith" | "openWithTargets">;
   revealChanges?: number;
+  // Bumped to show the explorer, where revealChanges brings the changes page forward.
+  revealFiles?: number;
   /** A press on the Files button: opens the explorer, or folds it when it is the open one. */
   toggleFiles?: number;
   onCloseManual: () => void;
+  // Closes the workbench itself, whichever way it was opened.
+  onDismiss?: () => void;
   // How many surfaces the strip holds, for the pane's own tab to count.
   onSurfaces: (n: number) => void;
+  onActiveFile?: (path: string | undefined) => void;
   onExternal: (url: string) => void;
   onAddToChat?: (reference: string) => void;
   // Text selected in an open file, with the file it came from, on its way to the composer.
   onQuoteSelection?: (text: string, path: string) => void;
-  wideMode?: { wide: boolean; onToggle: () => void };
+  onSettings?: (at?: string) => void;
   fullMode?: { full: boolean; onToggle: () => void };
-  fileRequest?: { path: string };
+  fileRequest?: { path: string; consumed?: () => void };
+  agentRequest?: AgentRequest;
 }) {
   const preview = useHtmlPreview(port, allTabs, remote);
   const tabs = preview.tabs;
@@ -170,17 +141,27 @@ export function WorkbenchPanel({
   const [launcher, setLauncher] = useState(false);
   const newTab = useRef<HTMLButtonElement>(null);
   const toggleLauncher = () => { supersede(); setLauncher((open) => !open); };
-  const chooseFiles = () => { supersede(); setLauncher(false); setShowFiles(true); };
-  const commit = useCommitCard(port, () => onTreeChanged?.());
+  const [cursor, setCursor] = useState<[string, number]>(["", 1]);
+  const [reread, setReread] = useState(0);
+  const chooseFiles = () => {
+    supersede(); setLauncher(false); setShowFiles(true);
+    requestAnimationFrame(() => frame.current?.querySelector<HTMLInputElement>(".workbench-search input")?.focus());
+  };
   const toggleExplorer = () => { supersede(); setLauncher(false); setShowFiles((on) => launcher || !on); };
-  useOnBump(revealChanges, chooseFiles);
+  const [changesOpen, setChangesOpen] = useState(false);
+  const openChanges = () => {
+    supersede(); setLauncher(false); setShowFiles(false); setChangesOpen(true);
+    setDismissed((v) => (v.has("changes:") ? new Set([...v].filter((k) => k !== "changes:")) : v)); setSelected("changes:");
+  };
+  useOnBump(revealChanges, openChanges);
+  useOnBump(revealFiles, chooseFiles);
   useOnBump(toggleFiles, toggleExplorer);
   const [query, setQuery] = useState(""),
     [selected, setSelected] = useState("");
-  // Docked, the file list hides the canvas a page is drawn in, so choosing any
-  // surface steps the list aside.
+  // The list and the canvas sit side by side, so a file stays beside its tree;
+  // any other surface takes the whole column and steps the list aside.
   const select = useCallback((key: string) => {
-    setShowFiles(false);
+    if (!key.startsWith("file:")) setShowFiles(false);
     setLauncher(false);
     setFailed("");
     setSelected(key);
@@ -188,6 +169,7 @@ export function WorkbenchPanel({
   const { pick, follow, supersede, current } = useBrowserSelection(port, select, allTabs);
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set()),
     [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const { agents, setAgents } = useAgentTabs(agentRequest, pick, setDismissed);
   // The explorer's own failure, drawn in the explorer: the file view's error
   // sits in a canvas the docked file list hides.
   const [listFailed, setListFailed] = useState("");
@@ -200,22 +182,29 @@ export function WorkbenchPanel({
   const [mode, setMode] = useState<FileMode>("file");
   const { renaming, setRenaming, labelFor, nameTab } = useTabNames((surface) => labelOf(surface, hosts));
   const [failed, setFailed] = useState("");
+  const terminals = useTerminalTabs({ port, shown, pick, setDismissed, onExternal, onError: setFailed, request: terminalRequest });
   // Showing a file where it lives needs a shell on the kernel's own machine.
   const revealable = !remote && port.revealsFiles();
   const [platform, setPlatform] = useState("");
   useEffect(() => void host().describe().then((h) => setPlatform(h.platform)), []);
   const scope = useMemo(() => ({ port, workspaceRoot }), [port, workspaceRoot]);
+  const documentStates = useMemo(() => new Map<string, DocumentViewState>(), [scope]);
+  useEffect(() => {
+    for (const path of documentStates.keys()) if (!openFiles.includes(path)) documentStates.delete(path);
+  }, [documentStates, openFiles]);
   const listedScope = useRef(scope);
   const currentScope = useRef(scope);
   currentScope.current = scope;
   const folderRequests = useMemo(() => new Map<string, symbol>(), [scope]);
   const menuId = useRef(0);
-  const [menu, setMenu] = useState<(FileMenu & { scope: typeof scope; id: number }) | null>(null);
+  // fromBar: opened from the file's own toolbar, so what goes wrong is said beside the file.
+  const [menu, setMenu] = useState<(FileMenu & { scope: typeof scope; id: number; fromBar?: boolean }) | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   useEffect(closeMenu, [closeMenu, scope, shown]);
   const reveal = (path: string) => {
+    const say = menu?.fromBar ? setFailed : setListFailed;
     setMenu(null);
-    port.revealInFileManager(path).then(() => setListFailed(""), (e) => setListFailed(reason(e)));
+    port.revealInFileManager(path).then(() => say(""), (e) => say(reason(e)));
   };
   // The system menu stays wherever there is text to copy: this one is a shortcut.
   const offerMenu = (e: MouseEvent<HTMLElement>, path: string, folder: boolean) => {
@@ -233,6 +222,7 @@ export function WorkbenchPanel({
   // only as stale as the last time it asked. A delete in another application
   // tells nobody here; looking back at the window is when it can have happened.
   const glance = useGlance();
+  const gitRepos = useGitRepos(port, glance);
   useEffect(() => {
     if (!shown) return;
     folderRequests.clear();
@@ -283,7 +273,7 @@ export function WorkbenchPanel({
   const dropBlankStart = useCallback(() => setBrowsers((open) => open.filter((id) => !!visited.current[id])), []);
   const agentNow = useRef(agentTarget);
   agentNow.current = agentTarget;
-  const filesAsk = useMemo(() => ({ revealChanges, fileRequest }), [revealChanges, fileRequest]);
+  const filesAsk = useMemo(() => ({ revealChanges, revealFiles, fileRequest }), [revealChanges, revealFiles, fileRequest]);
   useColumnOpening({ manual, filesAsk, port, agentNow, dropBlankStart, follow, current, setFailed });
   // A page that has just appeared is the one somebody wants to see, whoever
   // opened it: the agent's popup, or a link the person followed, which opens
@@ -324,11 +314,14 @@ export function WorkbenchPanel({
   const surfaces = useMemo<Surface[]>(
     () =>
       [
+        ...(changesOpen ? [{ kind: "changes" } as const] : []),
         ...browsers.map((id) => ({ kind: "manual", id }) as const),
         ...tabs.map((tab) => ({ kind: "browser", tab }) as const),
         ...openFiles.map((path) => ({ kind: "file", path }) as const),
+        ...agents,
+        ...terminals.tabs,
       ].filter((s) => !dismissed.has(keyOf(s))),
-    [browsers, tabs, openFiles, dismissed],
+    [changesOpen, browsers, tabs, openFiles, agents, terminals.tabs, dismissed],
   );
   const active =
     surfaces.find((s) => keyOf(s) === selected) ??
@@ -337,35 +330,34 @@ export function WorkbenchPanel({
   // A document opens rendered: it is read far more often than edited, and the
   // source view is one click away.
   const filePath = active?.kind === "file" ? active.path : "";
-  const [selectionMenu, setSelectionMenu] = useState<SelectionMenu | null>(null);
-  // A right-click over text selected in an open file offers to bring that passage into the
-  // conversation; anywhere else, or with nothing selected, the browser's own menu stays.
-  const offerSelectionMenu = (e: MouseEvent<HTMLElement>) => {
-    if (!onQuoteSelection || !filePath) return;
-    const selection = document.getSelection();
-    const text = selection?.toString().trim() ?? "";
-    if (!selection || selection.isCollapsed || !text || !e.currentTarget.contains(selection.anchorNode)) return;
-    e.preventDefault();
-    setSelectionMenu({ text, x: e.clientX, y: e.clientY, anchor: e.currentTarget });
-  };
+  useEffect(() => {
+    onActiveFile?.(shown && !launcher && filePath ? filePath : undefined);
+    return () => onActiveFile?.(undefined);
+  }, [filePath, shown, launcher, onActiveFile]);
+  const textMenu = useWorkbenchTextMenu({
+    path: filePath, mode, scope, shown: shown && !launcher,
+    onQuote: onQuoteSelection, onError: setFailed,
+  });
   const grantedFile = parseGrantedFile(filePath);
   const readable = /\.(md|markdown|mdx)$/i.test(grantedFile?.rel ?? filePath);
+  const hasDocument = documentView(grantedFile?.rel ?? filePath);
+  const source = sourceView(grantedFile?.rel ?? filePath);
   const previewable = !!filePath && !grantedFile && preview.can(filePath);
   useEffect(() => {
     setMode((m) => {
-      const kept = (m === "read" && !readable) || (m === "preview" && !previewable) ? "file" : m;
-      return kept === "file" ? (readable ? "read" : previewable ? "preview" : "file") : kept;
+      return m === "diff" && source ? m : hasDocument ? "document" : readable ? "read" : "file";
     });
-  }, [filePath, readable, previewable]);
+  }, [filePath, readable, hasDocument, source]);
   const previewTab = previewable ? preview.tabFor(filePath) : undefined;
   const { open: openPreview, sync: syncPreview } = preview;
-  const { file, draft, diff, busy, error: fileFailed, missing, setDraft, save } = useWorkbenchFiles({
-    port, workspaceRoot, path: isWorkspaceImage(filePath) ? "" : filePath, openPaths: openFiles, shown, refresh: JSON.stringify([changeKey, glance, running, wrote]),
+  const { file, draft, diff, busy, error: fileFailed, errorCode, missing, setDraft, save, saveAt, dropAt, unsaved } = useWorkbenchFiles({
+    port, workspaceRoot, repos: gitRepos.repos, path: !source || (hasDocument && mode === "document") ? "" : filePath, openPaths: openFiles, shown, refresh: JSON.stringify([changeKey, glance, running, wrote, reread]),
     poll: (readable && mode === "read") || (previewable && mode === "preview"),
   });
+  const unpreviewableText = !hasDocument && errorCode === "workspace.file_unreadable";
   const revision = file?.revision;
   useEffect(() => {
-    if (mode !== "preview" || !previewable || !shown || showFiles || launcher || previewTab || (!revision && !fileFailed && !failed)) return;
+    if (mode !== "preview" || !previewable || !shown || launcher || previewTab || (!revision && !fileFailed && !failed)) return;
     if (missing) {
       setMode("file");
       return;
@@ -374,7 +366,7 @@ export function WorkbenchPanel({
       setFailed(reason(e));
       setMode("file");
     });
-  }, [mode, previewable, shown, showFiles, launcher, previewTab, revision, fileFailed, missing, failed, filePath, openPreview, tabs]);
+  }, [mode, previewable, shown, launcher, previewTab, revision, fileFailed, missing, failed, filePath, openPreview, tabs]);
   useEffect(() => {
     if (mode === "preview" && revision) syncPreview(filePath, revision);
   }, [mode, filePath, revision, syncPreview]);
@@ -385,14 +377,22 @@ export function WorkbenchPanel({
   useEffect(() => onSurfaces(surfaces.length), [onSurfaces, surfaces.length]);
   // A strip wider than the column scrolls, and the tab being shown is always
   // brought into it: a selected tab nobody can see reads as a tab that closed.
-  const strip = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLElement>(null);
+  useOpenSlide(frame, shown);
+  const [asking, setAsking] = useState<{ path: string; anchor: HTMLElement } | null>(null);
+  const tabKeys = surfaces.map(keyOf);
+  const entering = useEnteringTabs(tabKeys);
+  const [strip, overflow] = useOverflowTabs(tabKeys);
+  useSwitchFade(canvas, launcher ? "launcher" : active ? keyOf(active) : "");
   const activeKey = active ? keyOf(active) : "";
   useEffect(() => {
     strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeKey, surfaces.length]);
-  // Picking a file is asking to read it. Docked, the list and the file share one
-  // column, so the list steps aside; side by side it stays where it is.
+  // Picking a file is asking to read it; the list stays where it is.
+  const [recentFiles, setRecentFiles] = useState(() => readRecentFiles(workspaceRoot ?? ""));
   const openFile = useCallback((path: string) => {
+    setRecentFiles(rememberFile(workspaceRoot ?? "", path));
     setOpenFiles((v) => (v.includes(path) ? v : [...v, path]));
     setDismissed((v) => {
       const n = new Set(v);
@@ -400,8 +400,8 @@ export function WorkbenchPanel({
       return n;
     });
     pick(`file:${path}`);
-  }, [pick]);
-  useEffect(() => { if (fileRequest) openFile(fileRequest.path); }, [fileRequest, openFile]);
+  }, [pick, workspaceRoot]);
+  useEffect(() => { if (fileRequest) { openFile(fileRequest.path); fileRequest.consumed?.(); } }, [fileRequest, openFile]);
   // A rendered document's own links open beside it and its images load from the
   // tree. Held stable per document, so typing re-renders the text alone.
   const openRef = useRef(openFile);
@@ -453,8 +453,8 @@ export function WorkbenchPanel({
       if (openingBrowser.current === page) openingBrowser.current = null;
     }
   };
-  const { close: closeTabs, closing, closeFailure } = useTabClose({ port, surfaces, selected, showFiles: showFiles || launcher, setBrowsers, setOpenFiles, setDismissed, setSelected, onCloseManual, onCloseSelected: () => setFailed("") });
-  const close = (targets: Surface[]) => { supersede(); return closeTabs(targets); };
+  const { close: closeTabs, closing, closeFailure } = useTabClose({ port, surfaces, selected, showFiles: showFiles || launcher, setBrowsers, setOpenFiles, setAgents, setDismissed, setSelected, setLauncher, onCloseManual, onCloseSelected: () => setFailed("") });
+  const close = (targets: Surface[]) => { supersede(); return terminals.guard(targets, closeTabs); };
   const dismissTabMenu = useCallback(() => setTabMenu(null), []);
   const [tabMenu, setTabMenu] = useState<{ surface: Surface; x: number; y: number; anchor: HTMLElement } | null>(null);
   const pages = surfaces.filter((s) => s.kind !== "file");
@@ -480,10 +480,21 @@ export function WorkbenchPanel({
     setTabMenu({ surface, x: pointed ? e.clientX : rect.left, y: pointed ? e.clientY : rect.bottom, anchor });
   };
   return (
-    <section className="workbench" aria-label={t("工作台")} data-action-keydown="layer.dismiss" onKeyDown={(e) => {
+    <section className="workbench" ref={frame} aria-label={t("common.workbench")} data-action-keydown="layer.dismiss" onKeyDown={(e) => {
       if (launcher && e.key === "Escape") { e.stopPropagation(); toggleLauncher(); newTab.current?.focus(); }
     }}>
       <header className="workbench-tabs">
+        <TooltipButton
+          className="workbench-files"
+          data-action="workbench.files"
+          aria-pressed={showFiles && !launcher}
+          aria-label={t("common.files")}
+          title={showFiles && !launcher ? t("workbench.hide_file_tree") : t("workbench.show_file_tree")}
+          onClick={toggleExplorer}
+        >
+          <StudioIcon name="folder" />
+          {changes.length > 0 && <small className="workbench-files-count">{changes.length}</small>}
+        </TooltipButton>
         <div
           className="workbench-tablist"
           role="tablist"
@@ -499,6 +510,8 @@ export function WorkbenchPanel({
             role="tab"
             aria-selected={!launcher && surface === active}
             data-live={surface.kind === "browser" && surface.tab.active ? "" : undefined}
+            data-dirty={surface.kind === "file" && unsaved.includes(surface.path) ? "" : undefined}
+            data-key={keyOf(surface)} data-enter={entering.has(keyOf(surface)) ? "" : undefined}
             data-action-contextmenu="workbench.browser-menu" data-target={keyOf(surface)}
             onContextMenu={(e) => offerTabMenu(e, surface)}
           >
@@ -507,7 +520,7 @@ export function WorkbenchPanel({
                 <StudioIcon name="globe" />
                 <input
                   className="workbench-tab-in"
-                  aria-label={t("重命名页签")}
+                  aria-label={t("workbench.rename_tab")}
                   autoFocus
                   defaultValue={labelFor(surface)}
                   ref={(el) => el?.select()}
@@ -527,7 +540,7 @@ export function WorkbenchPanel({
               data-target={keyOf(surface)}
               title={
                 surface.kind === "browser"
-                  ? `${surface.tab.active ? `${t("模型正在操作这个页面")}
+                  ? `${surface.tab.active ? `${t("workbench.the_model_is_working_on")}
 ` : ""}${surface.tab.url}`
                   : labelFor(surface)
               }
@@ -541,47 +554,54 @@ export function WorkbenchPanel({
                 else if (e.key === "F2" && surface.kind === "browser") { e.preventDefault(); setRenaming(keyOf(surface)); }
               }}
             >
-              <StudioIcon name={surface.kind === "file" ? "file" : "globe"} />
+              <WorkbenchTabIcon surface={surface} />
               <span>{labelFor(surface)}</span>
+              {surface.kind === "terminal" && surface.busy && <i className="workbench-tab-busy" aria-hidden />}
+              {surface.kind === "changes" && changes.length > 0 && <small className="workbench-tab-count">{changes.length}</small>}
             </button>
             )}
             <button
               className="workbench-tab-close"
               data-action="workbench.close"
               data-target={keyOf(surface)}
-              aria-label={t("关闭 {name}", { name: labelFor(surface) })}
-              title={t("关闭")}
+              aria-label={t("common.disable_name", { name: labelFor(surface) })}
+              title={t("common.close")}
               disabled={closing}
-              onClick={() => void close([surface])}
+              onClick={(e) => {
+                const tab = e.currentTarget.closest(".workbench-tab");
+                if (surface.kind === "file" && unsaved.includes(surface.path)) setAsking({ path: surface.path, anchor: e.currentTarget });
+                else leave(tab, () => void close([surface]));
+              }}
             >
               <StudioIcon name="close" />
             </button>
           </div>
         ))}
+        {launcher && (
+          <div className="workbench-tab" role="tab" aria-selected="true" data-new="">
+            <span className="workbench-tab-pick"><StudioIcon name="plus" /><span>{t("workbench.new_tab_label")}</span></span>
+          </div>
+        )}
         </div>
-        {wideMode && <BrowserWideToggle {...wideMode} />}
-        {fullMode && <BrowserFullToggle {...fullMode} />}
-        <button
-          className="workbench-files"
-          data-action="workbench.files"
-          aria-pressed={showFiles && !launcher}
-          aria-label={t("文件")}
-          title={t("文件")}
-          onClick={toggleExplorer}
-        >
-          <StudioIcon name="folder" />
-        </button>
-        <button
+        <WorkbenchTabOverflow tabs={overflow.flatMap((k) => { const s = surfaces.find((x) => keyOf(x) === k); return s ? [{ key: k, label: labelFor(s) }] : []; })}
+          onPick={(k) => { pick(k); strip.current?.querySelector(`[data-key="${CSS.escape(k)}"]`)?.scrollIntoView({ inline: "nearest" }); }} />
+        <TooltipButton
           className="workbench-new"
           data-action="workbench.new"
           ref={newTab}
-          aria-label={t("新建标签")}
-          title={t("新建标签")}
+          aria-label={t("workbench.new_tab")}
+          title={t("workbench.new_tab")}
           aria-expanded={launcher}
           onClick={toggleLauncher}
         >
           <StudioIcon name="plus" />
-        </button>
+        </TooltipButton>
+        {fullMode && <BrowserFullToggle {...fullMode} />}
+        {onDismiss && (
+          <TooltipButton className="workbench-dismiss" data-action="workbench.dismiss" aria-label={t("app.close_workbench")} title={t("app.close_workbench")} onClick={() => slideAway(frame.current, onDismiss)}>
+            <StudioIcon name="close" />
+          </TooltipButton>
+        )}
       </header>
       {closeFailure && <div className="workbench-error workbench-close-error" role="alert">{closeFailure}</div>}
       <div className="workbench-body" data-files={showFiles && !launcher ? "" : undefined}>
@@ -591,35 +611,37 @@ export function WorkbenchPanel({
               {failed}
             </div>
           )}
-          {(launcher || !active) && (
+          {!launcher && !active && showFiles && (
+            <WorkbenchState icon="file" title={t("workbench.pick_a_file")} detail={t("workbench.pick_a_file_detail")} />
+          )}
+          {(launcher || (!active && !showFiles)) && (
             <WorkbenchLauncher
               key={String(launcher)} focus={launcher}
               changes={changes.length}
               onFiles={chooseFiles}
-              onChanges={() => changes[0] && openFile(changes[0].path)}
-              onBrowser={() => void addBrowser()}
+              onBrowser={() => void addBrowser()} onTerminal={() => void terminals.open()}
+              recent={recentFiles} onOpenFile={openFile}
             />
           )}
-          <div className="workbench-content" hidden={launcher || !active} data-action-contextmenu="workbench.quote-selection" onContextMenu={offerSelectionMenu}>
-          {browsers.map((id) => (
-            <ManualBrowserPanel
-              key={id}
-              id={id}
-              hidden={!(active?.kind === "manual" && active.id === id)}
-              onAddress={noteHost}
-              onExternal={onExternal}
-              scheme={scheme}
-            />
-          ))}
+          <div className="workbench-content" ref={canvas} hidden={launcher || !active} data-action-contextmenu="workbench.quote-selection" {...textMenu.readerProps}>
+          <ManualBrowsers ids={browsers} active={active?.kind === "manual" ? active.id : ""} onAddress={noteHost} onExternal={onExternal} scheme={scheme} />
+          <WorkbenchTerminals port={port} hook={terminals} active={active?.kind === "terminal" ? active.id : ""} shown={shown && !launcher}
+            scheme={scheme} onQuote={onQuoteSelection} onClose={(targets) => void close(targets)} />
           {active?.kind === "browser" && (
             <AgentBrowserPanel
               tabs={[active.tab]}
               shown={shown && !launcher}
-              showTabs={false}
+              showTabs={false} editPage={preview.edit}
               onOpenDocument={(path) => port.openDocument(path)}
             />
           )}
-          {active?.kind === "file" && (isWorkspaceImage(active.path) ? <WorkspaceImage key={active.path} port={port} path={active.path} /> : (
+          {active?.kind === "changes" && (
+            <WorkbenchChangesPage port={port} changes={changes} branch={gitRepos.repos.find((r) => r.dir === "")?.branch} shown={shown && !launcher}
+              remote={remote} onOpen={(path) => { openFile(path); setMode("diff"); }} onChanged={onTreeChanged} />
+          )}
+          {active?.kind === "job" && <JobRunView key={active.id} port={port} id={active.id} name={active.name} shown={shown && !launcher} />}
+          {active?.kind === "agent" && <AgentRunView key={active.ref} port={port} run={active} shown={shown && !launcher} onShowCall={onShowCall} />}
+          {active?.kind === "file" && (
             <>
               <WorkbenchFileBar
                 path={grantedFile ? `${grantedFile.root.replace(/[\\/]+$/, "")}/${grantedFile.rel}` : active.path}
@@ -627,35 +649,54 @@ export function WorkbenchPanel({
                 onMode={setMode}
                 readable={readable}
                 previewable={previewable}
+                document={hasDocument}
+                source={source}
                 canSave={!busy && !file?.readOnly && file?.path === (grantedFile?.rel ?? active.path) && draft !== file.content}
                 readOnlyIn={grantedFile?.root ?? file?.root}
                 onSave={() => void save()}
-                openWith={hub && !remote ? <OpenWithMenu hub={hub} root={workspaceRoot} onError={(e) => setFailed(reason(e))} /> : undefined}
-                onReveal={revealable && !grantedFile ? () => { setFailed(""); port.revealInFileManager(active.path).catch((e) => setFailed(reason(e))); } : undefined}
+                openWith={hub && !remote ? <OpenWithMenu hub={hub} root={workspaceRoot} platform={platform} onError={(e) => setFailed(reason(e))} /> : undefined}
+                onMore={grantedFile ? undefined : (anchor) => {
+                  const r = anchor.getBoundingClientRect();
+                  setMenu({ path: active.path, folder: false, scope, id: ++menuId.current, anchor, x: r.right - 220, y: r.bottom + 4, fromBar: true });
+                }}
               />
-              {(fileFailed || failed) && !(mode === "preview" && previewTab) && (
-                <div className="workbench-error" role="alert">
-                  {fileFailed || failed}
-                </div>
+              {missing && mode !== "document" ? (
+                <WorkbenchState icon="file" title={t("workbench.file_is_gone")} detail={t("workbench.it_may_have_been_moved")} alert>
+                  <button type="button" data-action="workbench.reread" onClick={() => setReread((n) => n + 1)}>{t("workbench.read_again")}</button>
+                  <button type="button" data-weak="" data-action="workbench.close" data-target={keyOf(active)} onClick={() => void close([active])}>{t("workbench.close_tab")}</button>
+                </WorkbenchState>
+              ) : (fileFailed || failed) && mode !== "document" && !unpreviewableText && !(mode === "preview" && previewTab) && (
+                <div className="workbench-error" role="alert">{fileFailed || failed}</div>
               )}
-              {mode === "preview" ? (
+              {mode === "document" || unpreviewableText ? (
+                <Suspense fallback={<div className="workbench-empty">{t("common.loading")}</div>}>
+                  <DocumentPreview key={filePath} port={port} path={filePath} shown={shown && !launcher}
+                    view={documentState(documentStates, filePath)}
+                    refresh={JSON.stringify([changeKey, glance, running, wrote])}
+                    onOpenExternal={!remote && port.opensFiles() && /\.(pdf|html?|svg|docx?|xlsx?|pptx?)$/i.test(filePath) ? () => {
+                      const path = grantedFile ? `${grantedFile.root}/${grantedFile.rel}` : filePath;
+                      void port.openDocument(path).catch((e) => setFailed(reason(e)));
+                    } : undefined} onSettings={onSettings} />
+                  {failed && <div className="workbench-error" role="alert">{failed}</div>}
+                </Suspense>
+              ) : mode === "preview" ? (
                 previewTab ? (
-                  <AgentBrowserPanel tabs={[previewTab]} shown={shown && !launcher} showTabs={false} onOpenDocument={(path) => port.openDocument(path)} />
+                  <AgentBrowserPanel tabs={[previewTab]} shown={shown && !launcher} showTabs={false} onOpenDocument={(path) => port.openDocument(path)} editPage={preview.edit} />
                 ) : (
-                  <div className="workbench-empty">{t("正在读取…")}</div>
+                  <div className="workbench-empty">{t("common.loading")}</div>
                 )
               ) : busy && !file ? (
-                <div className="workbench-empty">{t("正在读取…")}</div>
+                <div className="workbench-empty">{t("common.loading")}</div>
               ) : mode === "diff" ? (
-                <div className="workbench-diff">
-                  <DiffView path={active.path} diff={diff} />
+                <div className="workbench-diff" tabIndex={0}>
+                  <UnifiedDiff diff={diff} label={active.path} target={active.path} onLine={() => setMode("file")} />
                 </div>
               ) : mode === "read" && file && file.path === (grantedFile?.rel ?? active.path) ? (
-                <div className="workbench-read">
+                <div className="workbench-read" tabIndex={0}>
                   <LazyMarkdown text={draft} local={docRefs} />
                 </div>
               ) : file && file.path === (grantedFile?.rel ?? active.path) ? (
-                <Suspense fallback={<div className="workbench-empty">{t("正在读取…")}</div>}>
+                <Suspense fallback={<div className="workbench-empty">{t("common.loading")}</div>}>
                   <CodeEditor
                     key={active.path}
                     path={grantedFile?.rel ?? active.path}
@@ -664,14 +705,19 @@ export function WorkbenchPanel({
                     onChange={setDraft}
                     onSave={() => void save()}
                     readOnly={!!grantedFile || !!file.readOnly}
+                    onTextContextMenu={textMenu.offer}
+                    onLine={(n) => setCursor([active.path, n])}
+                    onQuote={onQuoteSelection ? (text) => onQuoteSelection(text, active.path) : undefined}
                   />
+                  <WorkbenchStatus path={active.path} line={cursor[0] === active.path ? cursor[1] : 1} dirty={draft !== file.content} />
                 </Suspense>
               ) : null}
             </>
-          ))}
+          )}
           </div>
         </main>
         <aside className="workbench-explorer">
+          <ExplorerResize />
           <WorkbenchExplorerHead
             port={port}
             count={files.length + directories.length}
@@ -682,19 +728,19 @@ export function WorkbenchPanel({
               setHidden(on);
             }}
             onReveal={() => reveal("")}
-            openWith={hub && !remote ? <OpenWithMenu hub={hub} root={workspaceRoot} onError={(e) => setListFailed(reason(e))} /> : undefined}
+            openWith={hub && !remote ? <OpenWithMenu hub={hub} root={workspaceRoot} platform={platform} onError={(e) => setListFailed(reason(e))} /> : undefined}
           />
           <label className="workbench-search">
             <StudioIcon name="search" />
             <input
-              aria-label={t("搜索文件")}
+              aria-label={t("workbench.search_files")}
               data-action="workbench.search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("搜索文件")}
+              placeholder={t("workbench.search_files")}
             />
             {query && (
-              <button data-action="workbench.clear-search" aria-label={t("清除搜索")} onClick={() => setQuery("")}>
+              <button data-action="workbench.clear-search" aria-label={t("common.clear_search")} onClick={() => setQuery("")}>
                 <StudioIcon name="close" />
               </button>
             )}
@@ -707,83 +753,38 @@ export function WorkbenchPanel({
           {/* What differs, without opening anything. The tree marks a changed
               file only once its folder is expanded, so a change three levels
               down was invisible until someone went looking for it. */}
-          {changes.length > 0 && (
-            <WorkbenchChanges
-              port={port}
-              changes={changes}
-              current={active?.kind === "file" && mode === "diff" ? active.path : ""}
-              onOpen={(path) => {
-                openFile(path);
-                setMode("diff");
-              }}
-              onChanged={onTreeChanged}
-              commit={commit}
-            />
-          )}
-          {!remote && <WorkbenchHistory port={port} />}
-          <div className="workbench-filelist">
-            {rows.map((row) =>
-              row.kind === "folder" ? (
-                <button
-                  className="workbench-tree-row"
-                  data-action-click="workbench.folder"
-                  data-target={row.path}
-                  key={`d:${row.path}`}
-                  style={{ paddingInlineStart: 8 + row.depth * 14 }}
-                  aria-expanded={!collapsed.has(row.path)}
-                  onClick={() => void toggleFolder(row.path)}
-                  data-action-contextmenu="workbench.menu"
-                  onContextMenu={(e) => offerMenu(e, row.path, true)}
-                >
-                  <StudioIcon
-                    name={collapsed.has(row.path) ? "chevron" : "down"}
-                  />
-                  <StudioIcon name="folder" />
-                  <span>{row.name}</span>
-                </button>
-              ) : (
-                <button
-                  className="workbench-tree-row"
-                  data-action-click="workbench.file"
-                  data-target={row.path}
-                  key={row.path}
-                  style={{ paddingInlineStart: 8 + row.depth * 14 }}
-                  title={row.path}
-                  aria-current={
-                    active?.kind === "file" && active.path === row.path
-                      ? "page"
-                      : undefined
-                  }
-                  onClick={() => openFile(row.path)}
-                  data-action-contextmenu="workbench.menu"
-                  onContextMenu={(e) => offerMenu(e, row.path, false)}
-                >
-                  <span />
-                  <StudioIcon name="file" />
-                  <span>{row.name}</span>
-                  {changes.find((item) => item.path === row.path) && (
-                    <em>
-                      {changes.find((item) => item.path === row.path)?.status ||
-                        "M"}
-                    </em>
-                  )}
-                </button>
-              ),
-            )}
-            {!rows.length && (
-              <p className="workbench-no-files">{t("没有匹配的文件")}</p>
-            )}
-          </div>
+          <WorkbenchGit
+            port={port}
+            workspaceRoot={workspaceRoot}
+            changes={changes}
+            repos={gitRepos.repos}
+            failure={gitRepos.failure}
+            onRetry={gitRepos.retry}
+            wrote={wrote}
+            current={active?.kind === "file" && mode === "diff" ? active.path : ""}
+            onOpen={(path) => {
+              openFile(path);
+              setMode("diff");
+            }}
+            onChanged={onTreeChanged}
+            remote={remote}
+            onOpenPage={changes.length > 0 ? openChanges : undefined}
+          />
+          <WorkbenchFileTree rows={rows} collapsed={collapsed} workspaceRoot={workspaceRoot} changes={changes}
+            current={active?.kind === "file" ? active.path : ""} onFolder={(path) => void toggleFolder(path)} onFile={openFile} onMenu={offerMenu} />
           {menu?.scope === scope && shown && (
             <WorkbenchFileMenu key={menu.id} menu={menu} root={workspaceRoot}
               revealable={revealable} platform={platform} onReveal={reveal} onAddToChat={onAddToChat} onClose={closeMenu} />
           )}
         </aside>
       </div>
-      {selectionMenu && shown && onQuoteSelection && filePath && (
-        <WorkbenchSelectionMenu menu={selectionMenu} onQuote={(text) => onQuoteSelection(text, filePath)} onClose={() => setSelectionMenu(null)} />
+      {textMenu.menu}
+      {asking && (
+        <WorkbenchCloseAsk name={asking.path.split("/").at(-1) || asking.path} anchor={asking.anchor} onCancel={() => setAsking(null)}
+          onSave={async () => { const ok = await saveAt(asking.path); if (ok) { setAsking(null); void close([{ kind: "file", path: asking.path }]); } return ok; }}
+          onDrop={() => { dropAt(asking.path); setAsking(null); void close([{ kind: "file", path: asking.path }]); }} />
       )}
-      {tabMenu && <BrowserTabMenu menu={tabMenu} others={tabOthers.length > 0} right={tabRight.length > 0} onDismiss={dismissTabMenu} onClose={(mode) => {
+      {tabMenu && <BrowserTabMenu menu={tabMenu} others={tabOthers.length} right={tabRight.length} all={pages.length} label={labelFor(tabMenu.surface)} onDismiss={dismissTabMenu} onClose={(mode) => {
         const target = tabMenu.surface;
         returning.current = keyOf(target);
         setTabMenu(null);

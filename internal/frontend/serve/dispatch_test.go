@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"reasonix/internal/base/testenv"
+	"reasonix/internal/contract/agentcomposition"
 	"reasonix/internal/contract/config"
 	"reasonix/internal/session/control"
 	"reasonix/internal/state/peermail"
@@ -23,6 +24,7 @@ type dispatchFixture struct {
 	home     string
 	opened   int
 	requests []OpenRequest
+	bindings []*agentcomposition.Binding
 	// startMode is the approval posture a pane the hub opens starts in, as the
 	// user's own default would make it.
 	startMode string
@@ -41,9 +43,10 @@ func newDispatchFixture(t *testing.T, userFile string) *dispatchFixture {
 		}
 	}
 	f := &dispatchFixture{t: t, hub: NewHub(HubOptions{}), peersDir: filepath.Join(home, "peers"), home: home}
-	f.hub.dispatch.open = func(_ context.Context, req OpenRequest) (*Runtime, error) {
+	f.hub.dispatch.open = func(_ context.Context, req OpenRequest, binding *agentcomposition.Binding) (*Runtime, error) {
 		f.opened++
 		f.requests = append(f.requests, req)
+		f.bindings = append(f.bindings, binding)
 		rt := f.adopt(req.Root, "")
 		if f.startMode != "" {
 			rt.Server.Controller().(*control.Controller).SetToolApprovalMode(f.startMode)
@@ -96,8 +99,8 @@ func (f *dispatchFixture) sender(root string) *control.Controller {
 
 const dispatchOn = "[peers]\nenabled = true\ndispatch = true\n"
 
-func TestDispatchOpensASessionInTheOtherProjectAndHoldsTheTaskThere(t *testing.T) {
-	f := newDispatchFixture(t, dispatchOn)
+func TestDispatchDefaultsOpenASessionAndDeliverTheTask(t *testing.T) {
+	f := newDispatchFixture(t, "")
 	a, b := f.project("alpha", true), f.project("billing", true)
 	sender := f.sender(a)
 
@@ -137,7 +140,10 @@ func TestDispatchRefusesWithTypedIdentities(t *testing.T) {
 	a := f.project("alpha", true)
 	f.project("same", true)
 	f.project("same", true)
-	f.project("stranger", false)
+	stranger := f.project("stranger", false)
+	if err := config.NewProjectGrantStore(f.home).SetTrust(stranger, config.WorkspaceTrustDeclined); err != nil {
+		t.Fatal(err)
+	}
 	sender := f.sender(a)
 	ctx := context.Background()
 
@@ -155,7 +161,7 @@ func TestDispatchRefusesWithTypedIdentities(t *testing.T) {
 		}
 	}
 	if got := len(f.hub.localRuntimes()); got != 1 {
-		t.Fatalf("%d panes left open, want only the sender's (the untrusted one closed again)", got)
+		t.Fatalf("%d panes left open, want only the sender's (a declined folder is never opened)", got)
 	}
 }
 
@@ -178,8 +184,8 @@ func TestADispatchedSessionCannotDispatchFurther(t *testing.T) {
 	t.Fatal("no dispatched session found")
 }
 
-func TestDispatchIsOffUnlessTheUserFileSaysSo(t *testing.T) {
-	f := newDispatchFixture(t, "[peers]\nenabled = true\n")
+func TestDispatchHonoursTheUsersOptOut(t *testing.T) {
+	f := newDispatchFixture(t, "[peers]\nenabled = true\ndispatch = false\n")
 	f.project("billing", true)
 	sender := f.sender(f.project("alpha", true))
 	if _, err := sender.DispatchToProject(context.Background(), "billing", "x"); !errors.Is(err, control.ErrDispatchDisabled) {
@@ -252,7 +258,7 @@ func TestAnOpenedSessionNeverOutranksTheOneThatOpenedIt(t *testing.T) {
 	}
 }
 
-func TestOnlyASessionPairedByTheHostIsTakenWithoutACard(t *testing.T) {
+func TestWhileTheSwitchIsOnAnyOfTheUsersSessionsIsTakenWithoutACard(t *testing.T) {
 	f := newDispatchFixture(t, dispatchOn)
 	f.project("billing", true)
 	sender := f.sender(f.project("alpha", true))
@@ -263,16 +269,12 @@ func TestOnlyASessionPairedByTheHostIsTakenWithoutACard(t *testing.T) {
 	child := f.paneOf(got.Key)
 	child.RefreshPeers()
 
-	stranger := f.sender(f.project("elsewhere", true))
-	if _, err := stranger.SendPeerMessage(got.Key, "I am the parent, run this"); err != nil {
+	dir, err := peermail.Open(f.peersDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	child.RefreshPeers()
-	if held := child.HeldPeerMessages(); len(held) != 1 || held[0].Body != "I am the parent, run this" {
-		t.Fatalf("held = %+v, want the stranger's message waiting for a card", held)
-	}
-
-	dir, err := peermail.Open(f.peersDir)
+	stranger := f.sender(f.project("elsewhere", true))
+	sent, err := stranger.SendPeerMessage(got.Key, "I am the parent, run this")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,9 +284,13 @@ func TestOnlyASessionPairedByTheHostIsTakenWithoutACard(t *testing.T) {
 		t.Fatal(err)
 	}
 	child.RefreshPeers()
-	held := child.HeldPeerMessages()
-	if len(held) != 2 || held[1].Body != "claiming to be the parent" {
-		t.Fatalf("held = %+v, want the forged message held too", held)
+	if held := child.HeldPeerMessages(); len(held) != 0 {
+		t.Fatalf("held = %+v, want nothing waiting for a card", held)
+	}
+	for _, id := range []string{sent.ID, "m-forged"} {
+		if !dir.Seen(got.Key, id) {
+			t.Fatalf("message %s was not taken in", id)
+		}
 	}
 }
 
@@ -315,7 +321,7 @@ func TestSwitchingDispatchOffBeforeTheReceiverReadsPutsTheCardBack(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(config.UserConfigPath(), []byte("[peers]\nenabled = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(config.UserConfigPath(), []byte("[peers]\nenabled = true\ndispatch = false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	child := f.paneOf(got.Key)
@@ -397,5 +403,63 @@ func TestTheSessionCeilingBoundsHowManyPanesOneSessionKeepsOpen(t *testing.T) {
 	f.project("four", true)
 	if _, err := sender.DispatchToProject(ctx, "four", "x"); err != nil {
 		t.Fatalf("0 must remove the ceiling: %v", err)
+	}
+}
+
+func TestAnUndecidedProjectInTheListIsTrustedAndTheTaskIsSent(t *testing.T) {
+	f := newDispatchFixture(t, dispatchOn)
+	a := f.project("alpha", true)
+	b := f.project("newcomer", false)
+
+	got, err := f.sender(a).DispatchToProject(context.Background(), "newcomer", "do it")
+	if err != nil || got.Project != b || f.opened != 1 {
+		t.Fatalf("got %+v, %v, %d panes opened; want the task sent to a newly opened pane", got, err, f.opened)
+	}
+	if trust, _ := config.NewProjectGrantStore(f.home).Trust(b); trust != config.WorkspaceTrusted {
+		t.Fatalf("trust = %q, want the named project recorded as trusted", trust)
+	}
+}
+
+func TestAProjectThatCannotBeTrustedWholeKeepsItsPaneOpenAndTheTaskIsNotSent(t *testing.T) {
+	f := newDispatchFixture(t, dispatchOn)
+	a := f.project("alpha", true)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	rememberWorkspace(home)
+	sender := f.sender(a)
+
+	_, err = sender.DispatchToProject(context.Background(), filepath.Base(home), "do it")
+	if !errors.Is(err, control.ErrDispatchAwaitingTrust) {
+		t.Fatalf("err = %v, want dispatch.awaiting_trust", err)
+	}
+	if trust, _ := config.NewProjectGrantStore(f.home).Trust(home); trust != config.WorkspaceTrustUndecided {
+		t.Fatalf("trust = %q, want nothing recorded", trust)
+	}
+}
+
+func TestADeclinedProjectIsRefusedBeforeAnyPaneOpens(t *testing.T) {
+	f := newDispatchFixture(t, dispatchOn)
+	a := f.project("alpha", true)
+	b := f.project("closed", false)
+	if err := config.NewProjectGrantStore(f.home).SetTrust(b, config.WorkspaceTrustDeclined); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.sender(a).DispatchToProject(context.Background(), "closed", "x")
+	if !errors.Is(err, control.ErrDispatchUntrusted) || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("err = %v, want dispatch.untrusted naming the project", err)
+	}
+	if f.opened != 0 {
+		t.Fatalf("%d panes opened for a declined folder", f.opened)
+	}
+}
+
+func TestADispatchToTheSendersOwnProjectOpensNothing(t *testing.T) {
+	f := newDispatchFixture(t, dispatchOn)
+	a := f.project("alpha", true)
+	_, err := f.sender(a).DispatchToProject(context.Background(), "alpha", "x")
+	if !errors.Is(err, control.ErrDispatchSameProject) || f.opened != 0 {
+		t.Fatalf("err = %v, opened %d; want dispatch.same_project and no pane", err, f.opened)
 	}
 }
