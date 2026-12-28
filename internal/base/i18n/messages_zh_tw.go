@@ -203,6 +203,7 @@ var ChineseTraditional = Messages{
 	ResumePickerMessages:            resumePickerZHTW,
 	GoalMessages:                    goalZHTW,
 	UsageMessages:                   usageZHTW,
+	ColdResumeMessages:              coldResumeZHTW,
 	SettingMessages:                 settingZHTW,
 	ApprovalNeededFmt:               "需要核准：%s",
 	ApprovalNeededWithSubjectFmt:    "需要核准：%s %s",

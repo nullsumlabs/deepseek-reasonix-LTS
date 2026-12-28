@@ -176,6 +176,7 @@ type Messages struct {
 	ResumePickerMessages
 	GoalMessages
 	UsageMessages
+	ColdResumeMessages
 	SettingMessages
 	ApprovalNeededFmt              string // notification text for a pending approval, tool only
 	ApprovalNeededWithSubjectFmt   string // notification text for a pending approval with subject
