@@ -12,6 +12,8 @@ import (
 type foldSummary struct {
 	Text       string
 	Mode       string
+	RequestID  string
+	Usage      *provider.Usage
 	FoldTokens int
 	Spans      int
 }

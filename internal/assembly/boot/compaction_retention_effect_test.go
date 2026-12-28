@@ -2,7 +2,6 @@ package boot
 
 import (
 	"context"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -99,22 +98,14 @@ context_window = 32000
 		t.Fatalf("no request carried a digest; the fixture never compacted (%d requests)", len(reqs))
 	}
 
-	var archive string
+	found := false
 	for _, m := range reqs[compacted].Messages {
 		if strings.Contains(m.Content, constraint) {
-			t.Fatalf("a fold retains nothing, yet the post-compaction request still carries the constraint: %s",
-				messageDigest(reqs[compacted].Messages))
-		}
-		if i := strings.Index(m.Content, "Archive: "); i >= 0 {
-			archive = strings.TrimSpace(strings.SplitN(m.Content[i+len("Archive: "):], "\n", 2)[0])
+			found = true
 		}
 	}
-	if archive == "" {
-		t.Fatalf("the post-compaction request names no archive: %s", messageDigest(reqs[compacted].Messages))
-	}
-	body, err := os.ReadFile(archive)
-	if err != nil || !strings.Contains(string(body), constraint) {
-		t.Fatalf("the archive %s does not hold the constraint verbatim (%v)", archive, err)
+	if !found {
+		t.Fatalf("the summarize fold dropped the retained constraint: %s", messageDigest(reqs[compacted].Messages))
 	}
 }
 

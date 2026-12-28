@@ -84,6 +84,11 @@ reasoning_language = "auto"      # visible reasoning text: auto|zh|en
 # plan_approval = "auto"             # user file only; a submitted plan starts executing without the approval click, and the transcript says so; default ask
 # default_mode = "plan"              # user file only; a new conversation starts in plan mode (a resumed one keeps its own; Settings has a switch); default normal
 # compact_ratio = 0.90             # sole auto trigger; presets 0.70 / 0.80 / 0.90
+# compact_mode = "archive"         # summarize (default) or archive the folded span to a file
+# recent_keep = 2                  # minimum recent messages kept verbatim in summarize mode
+# user_turn_keep_tokens = 8192     # your own turns kept verbatim through a summarize fold
+# first_turn_pin_tokens = 1500     # first user turn pinned verbatim in the cached prefix
+# keep = ["errors", "user_marked"] # summarize-mode retention policy
 # max_output_tokens = 0            # recommended: automatic (DeepSeek default high → ~64K; not unlimited)
 # max_output_tokens = 32768        # ordinary coding / cost control
 # max_output_tokens = 65536        # heavy reasoning / long tool loops
@@ -818,7 +823,7 @@ whether a tool call is allowed or prompted, a hook runs your own code.
 | `SessionStart` / `SessionEnd` | when a session becomes active / is closed or rotated by `/new` | no |
 | `SubagentStart` / `SubagentStop` | around a foreground `task` call | no |
 | `Notification` | when the agent needs the user's attention | no |
-| `PreCompact` | before compaction; stdout becomes extra summary guidance | no |
+| `PreCompact` | before compaction; stdout becomes extra focus guidance for the fold | no |
 | `PostLLMCall` | after each model turn; non-empty stdout on exit 0 replaces the stored reasoning text | no |
 
 Hooks are configured in `<Reasonix home>/settings.json` (global) or

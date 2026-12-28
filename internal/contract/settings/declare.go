@@ -142,6 +142,7 @@ var table = []Entry{
 	{ID: "agent.turn_narration", Class: Preference, Effect: Immediate},
 	{ID: "agent.auto_plan_classifier", Class: Preference, Effect: OnOpen},
 	{ID: "agent.compact_ratio", Class: Preference, Effect: OnOpen},
+	{ID: "agent.compact_mode", Class: Preference, Effect: OnOpen},
 	{ID: "agent.keep", Class: Preference, Effect: OnOpen},
 	{ID: "agent.recent_keep", Class: Preference, Effect: OnOpen},
 	{ID: "agent.user_turn_keep_tokens", Class: Preference, Effect: OnOpen},

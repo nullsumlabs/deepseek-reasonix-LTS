@@ -60,6 +60,11 @@ temperature       = 0.0
 # reasoning_language = "auto"   # visible reasoning text: auto|zh|en
 # plan_mode_read_only_commands = ["gh issue view"]   # legacy compatibility only; Plan bash uses Permissions
 compact_ratio       = 0.85  # sole auto trigger; presets 0.70 (active) / 0.80 (steady) / 0.85 (recommended default)
+# compact_mode      = "archive"  # summarize (default) or archive the folded span to a file
+# recent_keep       = 2        # minimum recent messages kept verbatim in summarize mode
+# user_turn_keep_tokens = 8192 # your own turns kept verbatim through a summarize fold; unset = 5% of the window
+# first_turn_pin_tokens = 1500 # first user turn pinned verbatim into the cached prefix
+# keep              = ["errors", "user_marked"]  # summarize-mode retention policy
 # planner_model = "deepseek-pro"   # optional: enable two-model collaboration
 # subagent_model = "deepseek-pro"   # optional default for runAs=subagent skills
 # subagent_models = { review = "deepseek-pro", security_review = "deepseek-pro" }   # per-skill overrides

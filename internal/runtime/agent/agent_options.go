@@ -95,11 +95,9 @@ type Options struct {
 
 	// Context management. ContextWindow <= 0 disables compaction. Ratios fall
 	// back to defaults when unset.
-	ContextWindow     int
-	CompactRatio      float64
-	CompactionBudgets CompactionBudgets
-	// Deprecated compatibility inputs. New agents ignore these fields; automatic
-	// maintenance is controlled only by CompactRatio.
+	ContextWindow          int
+	CompactRatio           float64
+	CompactionBudgets      CompactionBudgets
 	ArchiveDir             string
 	SessionPath            string // projection sidecar path; empty = memory only
 	WorkspaceID            string // prompt-cache lineage component

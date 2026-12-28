@@ -237,11 +237,14 @@ func isCompactionSummary(m provider.Message) bool {
 		strings.HasPrefix(strings.TrimLeft(m.Content, "\n "), SummaryTagOpen)
 }
 
-// pinnedPrefixLen counts the leading messages a fold leaves in place: the
-// system prompt and nothing else. Every conversational message may be archived.
+// pinnedPrefixLen counts the leading messages a fold leaves in place. Archive
+// mode keeps only the system prompt; summarize mode may pin a small first user turn.
 func (a *contextWindow) pinnedPrefixLen(msgs []provider.Message) int {
 	i := 0
 	if i < len(msgs) && msgs[i].Role == provider.RoleSystem {
+		i++
+	}
+	if a.summarizeMode() && i < len(msgs) && msgs[i].Role == provider.RoleUser && !isCompactionSummary(msgs[i]) && a.fixedPinnableUserTurn(msgs[i]) {
 		i++
 	}
 	return i
@@ -268,16 +271,59 @@ func closedPrefixEnd(msgs []provider.Message) int {
 	return end
 }
 
-// keepIndexes marks what a fold may not archive: the request that began the
-// running turn and the tool-call groups it is still executing.
-func (a *contextWindow) keepIndexes(region []provider.Message) []bool {
+// keepIndexes marks what a fold keeps verbatim. Archive mode protects only the
+// running turn; summarize mode applies the configured retention policy.
+func (a *contextWindow) keepIndexes(region []provider.Message, policy KeepPolicy) ([]bool, userTurnRetention) {
 	keep := make([]bool, len(region))
 	activeTurn := a.activeTurnCreatedAt.Load()
+	if !a.summarizeMode() {
+		for i, m := range region {
+			if activeTurn != 0 && m.Role == provider.RoleUser && m.CreatedAt == activeTurn {
+				keep[i] = true
+			}
+		}
+		pinned := slices.Clone(keep)
+		for i, m := range region {
+			if !pinned[i] {
+				continue
+			}
+			switch m.Role {
+			case provider.RoleTool:
+				if j := findToolCaller(region, i, m.ToolCallID); j >= 0 {
+					keepAnsweredCall(region, keep, j)
+				}
+			case provider.RoleAssistant:
+				keepToolCallGroup(region, keep, i)
+			}
+		}
+		return keep, userTurnRetention{}
+	}
+	policyStart := 0
 	for i, m := range region {
+		if isCompactionSummary(m) {
+			policyStart = i + 1
+		}
+	}
+	var failures, marked []int
+	for i, m := range region {
+		if i >= policyStart && shouldKeepMessage(m, policy) {
+			switch m.Role {
+			case provider.RoleTool:
+				failures = append(failures, i)
+			case provider.RoleUser:
+				marked = append(marked, i)
+			default:
+				keep[i] = true
+			}
+		}
 		if activeTurn != 0 && m.Role == provider.RoleUser && m.CreatedAt == activeTurn {
 			keep[i] = true
 		}
 	}
+	a.keepFailuresWithinBudget(region, keep, failures)
+	markedDropped, markedTokens := a.keepMarkedWithinBudget(region, keep, marked)
+	retention := a.keepUserTurns(region, keep)
+	retention.MarkedDropped, retention.MarkedDroppedTokens = markedDropped, markedTokens
 	pinned := slices.Clone(keep)
 	for i, m := range region {
 		if !pinned[i] {
@@ -292,7 +338,7 @@ func (a *contextWindow) keepIndexes(region []provider.Message) []bool {
 			keepToolCallGroup(region, keep, i)
 		}
 	}
-	return keep
+	return keep, retention
 }
 
 // fixedTokenEstimate is what every verbatim-retention decision measures with.
@@ -354,11 +400,36 @@ func toolCallIDs(m provider.Message) map[string]bool {
 	return ids
 }
 
-// planCompaction returns [head:start] to fold: everything after the system
-// prompt. The caller trims it to the closed prefix of an active turn.
-func (a *contextWindow) planCompaction(msgs []provider.Message, min int, _ bool) (head, start int, ok bool) {
+// planCompaction returns [head:start] to fold. Archive mode folds everything
+// after the system prompt; summarize mode keeps the recent verbatim tail.
+func (a *contextWindow) planCompaction(msgs []provider.Message, min int, force bool) (head, start int, ok bool) {
 	head = a.pinnedPrefixLen(msgs)
-	start = len(msgs)
+	if !a.summarizeMode() {
+		start = len(msgs)
+		if start-head < min {
+			return head, start, false
+		}
+		return head, start, true
+	}
+	if a.effectiveContextWindow() > 0 {
+		budget := a.recentTailBudget()
+		if force {
+			if half := a.estimatedPromptTokens(provider.ModelMessages(msgs)) / 2; half > 0 && half < budget {
+				budget = half
+			}
+		}
+		start = tailStart(msgs, head, budget, a.tokPerChar(), a.tailFloor())
+		floor := max(head, len(msgs)-a.tailFloor())
+		if force || !a.strictAlternatingRoles {
+			start = a.remeasuredTailStart(msgs, start, floor, budget)
+		}
+	} else {
+		start = len(msgs) - a.tailFloor()
+		for start > head && start < len(msgs) && msgs[start].Role == provider.RoleTool {
+			start--
+		}
+	}
+	start = max(start, head)
 	if start-head < min {
 		return head, start, false
 	}

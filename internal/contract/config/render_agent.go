@@ -42,6 +42,26 @@ func renderAgentDelta(buf *strings.Builder, c, d *Config) bool {
 		fmt.Fprintf(buf, "compact_ratio = %s\n", formatFloat(c.Agent.CompactRatio))
 		wrote = true
 	}
+	if mode := NormalizeCompactMode(c.Agent.CompactMode); mode != NormalizeCompactMode(d.Agent.CompactMode) {
+		fmt.Fprintf(buf, "compact_mode = %q\n", mode)
+		wrote = true
+	}
+	if c.Agent.RecentKeep != d.Agent.RecentKeep {
+		fmt.Fprintf(buf, "recent_keep = %d\n", c.Agent.RecentKeep)
+		wrote = true
+	}
+	if c.Agent.UserTurnKeepTokens != d.Agent.UserTurnKeepTokens {
+		fmt.Fprintf(buf, "user_turn_keep_tokens = %d\n", c.Agent.UserTurnKeepTokens)
+		wrote = true
+	}
+	if c.Agent.FirstTurnPinTokens != d.Agent.FirstTurnPinTokens {
+		fmt.Fprintf(buf, "first_turn_pin_tokens = %d\n", c.Agent.FirstTurnPinTokens)
+		wrote = true
+	}
+	if c.Agent.Keep != nil && !reflect.DeepEqual(c.Agent.Keep, d.Agent.Keep) {
+		fmt.Fprintf(buf, "keep = %s\n", renderStringArray(c.Agent.Keep))
+		wrote = true
+	}
 	if len(c.Agent.PlanModeReadOnlyCommands) > 0 && !reflect.DeepEqual(c.Agent.PlanModeReadOnlyCommands, d.Agent.PlanModeReadOnlyCommands) {
 		fmt.Fprintf(buf, "plan_mode_read_only_commands = %s\n", renderStringArray(c.Agent.PlanModeReadOnlyCommands))
 		wrote = true

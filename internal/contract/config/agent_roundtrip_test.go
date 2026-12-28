@@ -23,10 +23,6 @@ var retiredAgentKeys = map[string]bool{
 	"recovery_temperature":   true,
 	"auto_plan":              true,
 	"auto_plan_classifier":   true,
-	"keep":                   true,
-	"recent_keep":            true,
-	"user_turn_keep_tokens":  true,
-	"first_turn_pin_tokens":  true,
 }
 
 // probe fills a field with a value distinguishable from its zero, so a setting
@@ -35,6 +31,8 @@ func probe(f reflect.Value, key string) bool {
 	switch f.Kind() {
 	case reflect.String:
 		switch key {
+		case "compact_mode":
+			f.SetString(CompactModeArchive)
 		case "reasoning_language":
 			f.SetString("en")
 		case "auto_plan":

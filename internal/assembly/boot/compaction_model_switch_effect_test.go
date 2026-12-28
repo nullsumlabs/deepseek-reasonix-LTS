@@ -47,6 +47,7 @@ default_model = "model-a"
 [agent]
 system_prompt = "BASE`+padding+`"
 compact_ratio = 0.5
+compact_mode = "archive"
 recent_keep = 2
 
 [[providers]]

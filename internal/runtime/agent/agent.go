@@ -696,6 +696,8 @@ func New(prov provider.Provider, tools *tool.Registry, session *sessionstore.Ses
 			providerRetries:         opts.ProviderRetries,
 			contextWindow:           opts.ContextWindow,
 			compactRatio:            opts.CompactRatio,
+			compactMode:             opts.CompactionBudgets.Mode,
+			recentKeep:              opts.CompactionBudgets.RecentKeep,
 			budgets:                 opts.CompactionBudgets,
 			archiveDir:              opts.ArchiveDir,
 		},

@@ -98,7 +98,6 @@ func (r Roots) loadForRoot(root string, migrateOnDisk, withProject bool) (*Confi
 	if migrateOnDisk {
 		mergeTOML = mergeRuntimeTOMLFileSnapshot
 	}
-
 	var tomlSources []string
 	userDefaultModelExplicit := false
 	if uc := r.userConfigLoadPath(); uc != "" {
@@ -702,6 +701,7 @@ func normalizeConfigForEdit(cfg *Config) bool {
 	normalizeLegacyAgentStepLimits(cfg)
 	changed := normalizeRetiredAutoPlan(cfg)
 	changed = normalizeRetiredMultiThresholdCompaction(cfg) || changed
+	changed = normalizeCompactMode(cfg) || changed
 	normalizeLegacyMCPTiers(cfg)
 	changed = normalizeLegacyStepFunBaseURLs(cfg) || changed
 	changed = migrateSystemOneToDecisionRole(cfg) || changed

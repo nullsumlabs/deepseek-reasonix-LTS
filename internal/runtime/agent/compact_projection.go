@@ -194,9 +194,8 @@ func (a *contextWindow) compressVisibleRange(
 		return result, nil
 	}
 
-	res, err := a.foldToArchive(prepared.fold, prepared.instructions)
+	res, tele, err := a.foldContent(ctx, trigger, false, prepared.fold, prepared.instructions, result.SourceTokens)
 	summary := res.Text
-	tele := compactionTelemetryFromSummary(trigger, a.cacheState(), result.SourceTokens, res)
 	if err != nil {
 		tele.Error = err.Error()
 		a.emitCompactionTelemetry(tele)
@@ -360,11 +359,22 @@ func buildVisibleCompressionProjection(visible []provider.Message, plan visibleC
 // improved nothing, failed, or was discarded was charged all the same, and the
 // answer that got kept is not the question "what did this cost" is asking.
 func compactionTelemetryFromSummary(trigger, cacheState string, sourceTokens int, res foldSummary) CompactionTelemetry {
-	return CompactionTelemetry{
+	t := CompactionTelemetry{
 		Trigger: trigger, CacheState: cacheState, Mode: res.Mode,
-		SourceTokens: sourceTokens,
-		FoldTokens:   res.FoldTokens,
+		SourceTokens:      sourceTokens,
+		FoldTokens:        res.FoldTokens,
+		Spans:             res.Spans,
+		ProviderRequestID: res.RequestID,
 	}
+	if res.Usage != nil {
+		t.InputTokens = res.Usage.PromptTokens
+		t.OutputTokens = res.Usage.CompletionTokens
+		t.CacheHitTokens = res.Usage.CacheHitTokens
+		t.CacheMissTokens = res.Usage.CacheMissTokens
+		t.CacheWriteTokens = res.Usage.CacheWriteTokens
+		t.RequestCount = res.Usage.RequestCount
+	}
+	return t
 }
 
 // compact writes a context projection; trigger stays "auto"/"manual" for UI cards.
@@ -422,7 +432,7 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 	// The annotation rides the projection, not the canonical transcript: the
 	// original stays whole for resume and rewind.
 	region := msgs[head:start]
-	kept, fold := a.partitionFold(region, msgs[start:])
+	kept, fold, retention, _ := a.partitionFoldWith(region, msgs[start:], a.budgets.KeepPolicy)
 	if len(fold) == 0 || (!scope.ignoreEconomics && !scope.ignoreAmount && !a.foldEconomics(fold)) {
 		return CompactionNoop, NoopFoldBelowEconomics, nil
 	}
@@ -450,7 +460,7 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 		return CompactionNoop, NoopFoldEmptyAfterHooks, nil
 	}
 
-	res, tele, err := a.foldArchived(ctx, trigger, fold, instructions, sourceTokens)
+	res, tele, err := a.foldContent(ctx, trigger, mustFree, fold, instructions, sourceTokens)
 	if err != nil {
 		a.emitCompactionTelemetry(tele)
 		a.emitCompactionAborted(trigger, compactionFailureCode(err))
@@ -469,6 +479,7 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 	projTokens := a.estimatedPromptTokens(a.withTodoIdentityTail(candidate))
 	fixedPrefixTokens := a.estimatedPromptTokens(msgs[:head])
 	tele.ProjectionTokens = projTokens
+	tele.UserTurnsKept, tele.UserTurnsDropped = retention.Kept, retention.Dropped
 	a.emitCompactionTelemetry(tele)
 	if err := a.acceptAttributed(trigger, scope, sourceTokens, projTokens, fixedPrefixTokens, kept, summary); err != nil {
 		a.emitCompactionAborted(trigger, compactionFailureCode(err))
@@ -493,6 +504,7 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 		CoverageBackstopped: tele.CoverageBackstopped, Remains: a.remainsAfterFold(),
 	})})
 	// Only once the checkpoint is committed: a rejected candidate folded nothing.
+	a.noticeDroppedUserTurns(retention)
 	return CompactionInstalled, "", nil
 }
 
@@ -609,27 +621,32 @@ func (a *contextWindow) planFoldRegion(msgs []provider.Message, force bool) (hea
 	return head, start, true, ""
 }
 
-// partitionFold splits region into what stays and what is archived.
+// partitionFold splits region into what stays and what is folded.
 func (a *contextWindow) partitionFold(region, tail []provider.Message) (kept, fold []provider.Message) {
-	keep := a.keepIndexes(region)
+	kept, fold, _, _ = a.partitionFoldWith(region, tail, a.budgets.KeepPolicy)
+	return kept, fold
+}
+
+func (a *contextWindow) partitionFoldWith(region, tail []provider.Message, policy KeepPolicy) (kept, fold []provider.Message, retention userTurnRetention, policyKeep []bool) {
+	policyKeep, retention = a.keepIndexes(region, policy)
 	for i, m := range region {
 		switch {
-		case m.LocalOnly: // display-only output never reaches a provider
+		case m.LocalOnly:
 		case isCompactionSummary(m):
 			fold = append(fold, m)
-		case keep[i] && m.Role == provider.RoleAssistant:
-			stay, rest := splitKeptTurn(region, keep, i)
+		case policyKeep[i] && m.Role == provider.RoleAssistant:
+			stay, rest := splitKeptTurn(region, policyKeep, i)
 			kept = append(kept, stay)
 			if rest != nil {
 				fold = append(fold, *rest)
 			}
-		case keep[i]:
+		case policyKeep[i]:
 			kept = append(kept, m)
 		default:
 			fold = append(fold, m)
 		}
 	}
-	return supersedeStandingState(kept, tail), fold
+	return supersedeStandingState(kept, tail), fold, retention, policyKeep
 }
 
 // announceCompaction puts the card up for a fold of n messages out of msgs and

@@ -1127,8 +1127,10 @@ type AgentConfig struct {
 	// readable, but loading clears it and rendering omits it.
 	AutoPlanClassifier string  `toml:"auto_plan_classifier"`
 	CompactRatio       float64 `toml:"compact_ratio"`
-	// Retired: a fold keeps no history verbatim, so these four are read and
-	// ignored. Old files that name them still load.
+	// CompactMode selects how a fold replaces dropped history: summarize (default)
+	// writes a model digest; archive writes the verbatim span to a file.
+	CompactMode string `toml:"compact_mode"`
+	// Retention bounds used when compact_mode is summarize. Keep is "errors" / "user_marked".
 	Keep               []string `toml:"keep"`
 	RecentKeep         int      `toml:"recent_keep"`
 	UserTurnKeepTokens int      `toml:"user_turn_keep_tokens"`
@@ -1336,6 +1338,7 @@ func Default() *Config {
 			AutoPlan:        "off",
 			// Soft/snip/force are load-only compatibility; CompactRatio alone drives maintenance.
 			CompactRatio:           0.90,
+			CompactMode:            CompactModeSummarize,
 			MaxSubagentDepth:       8,
 			MaxProviderRetries:     10,
 			MaxSubagentConcurrency: 0,

@@ -67,6 +67,7 @@ default_model = "test-model"
 
 [agent]
 system_prompt = "BASE"
+compact_mode = "archive"
 
 [[providers]]
 name = "test-model"
@@ -138,6 +139,7 @@ default_model = "test-model"
 
 [agent]
 system_prompt = "BASE"
+compact_mode = "archive"
 
 [[providers]]
 name = "test-model"

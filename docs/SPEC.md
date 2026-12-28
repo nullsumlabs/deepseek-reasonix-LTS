@@ -256,7 +256,7 @@ prefix cache-stable:
   "cache-first" with "two-model collaboration": switching models *inside one
   shared conversation* would break the prefix and tank cache hits, so we don't.
 
-### 3.6 Context management (content-driven summary)
+### 3.6 Context management (summary or archive)
 
 Long tasks fill the model window. Reasonix keeps a **cache-first, append-only**
 canonical transcript and installs a short **provider-visible checkpoint** only
@@ -271,8 +271,11 @@ when the sole automatic threshold is crossed.
 - **Below the trigger** history is never rewritten: no summary, no prune/snip
   projection, no sidecar write, no projection-version bump, no maintenance event.
   Any rewrite would invalidate the prompt cache from that point on.
-- **At the trigger** Reasonix runs **one** summary transaction:
-  `stable prefix + one structured digest + recent verbatim tail`.
+- **At the trigger** Reasonix runs **one** transaction in `agent.compact_mode`:
+  `summarize` (default) installs a structured model digest plus a recent verbatim tail;
+  `archive` moves the folded span to a file and leaves a pointer. `summarize` keeps
+  the first user turn, recent tail, user turns, marked turns and failures subject to
+  their configured budgets; `archive` keeps only the system prompt and active turn.
   Acceptance (normal path): candidate ≤ 50% of the window, strictly smaller than
   the source, and below `triggerTokens`. Candidates are **not** padded toward 50%.
   Typical landings are about 10%–30% of the window.
@@ -304,9 +307,10 @@ when the sole automatic threshold is crossed.
   `compact_force_ratio`, `cold_resume_prune`, `context_editing`) are removed on
   ordinary start and ignored at runtime. Native provider tool clearing is not
   used; every provider uses the local summary checkpoint path.
-- The active tool turn is the only protected content. `keep`, `recent_keep`,
-  `user_turn_keep_tokens` and `first_turn_pin_tokens` are retired and ignored.
-  Restart restores an existing checkpoint without replaying timeline cards.
+- In `summarize` mode, `keep`, `recent_keep`, `user_turn_keep_tokens` and
+  `first_turn_pin_tokens` bound what stays verbatim. In `archive` mode the active
+  tool turn is the only protected content. Restart restores an existing checkpoint
+  without replaying timeline cards.
 - Full history remains in the session transcript. The read-only `history` tool
   provides BM25 retrieval over sessions; new summary checkpoints do not create
   prune archives.
@@ -345,16 +349,16 @@ when the sole automatic threshold is crossed.
   See [`SESSION_MEMORY_RETRIEVAL.md`](SESSION_MEMORY_RETRIEVAL.md) for the
   detailed implementation contract.
 
-**What survives a fold.** Nothing of the conversation. A fold writes the whole
-folded span, verbatim, to `fold-<hash>.md` beside the transcript and leaves one
-pointer message that names the file; the model reads it back with `read_file` or
-`grep` when it needs something. The system prompt, and the request that began a
-running turn together with the tool calls it has not yet closed, are the only
-messages a fold cannot move, because a provider rejects a transcript whose calls
-never resolve. No summary is written, no user turn is pinned, and no recent tail
-is kept. If the archive cannot be written the fold fails with a typed error; no
-digest stands in for it. A second fold waits for a tail's worth of new closed
-history, so a fold always frees more than it costs.
+**What survives a fold.** In the default `summarize` mode, the model writes a
+briefing under fixed headings; the first user turn, recent verbatim tail, user
+turns, marked turns and failures remain subject to their budgets, and the
+projection installs one rolling digest. In `archive` mode the folded span is
+written verbatim to `fold-<hash>.md` beside the transcript and a pointer names
+the file for `read_file` or `grep`; no summary is written. In both modes the
+system prompt, and the request that began a running turn together with its open
+tool calls, cannot move because a provider rejects a transcript whose calls
+never resolve. A fold always writes a projection and leaves the canonical
+transcript intact.
 
 That drop is never silent: the finished-fold notice (`compaction_telemetry`, typed
 payload) carries `user_turns_kept` and `user_turns_dropped` counts, and a committed checkpoint that had to fold one of your

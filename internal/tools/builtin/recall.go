@@ -28,7 +28,7 @@ func (r recallContext) Description() string {
 	if r.searchOff {
 		return "Bring a folded part of this conversation back, addressed by the #n positions listed under \"Folded work index\" in a compaction summary. Prefer re-reading a file over recalling it — a current copy beats a folded one. Each compaction grants a fresh budget; a request past it is refused whole, not truncated."
 	}
-	return "Bring folded conversation back: read the #n positions listed under \"Folded work index\" in a compaction summary, or search the whole folded region by query when no index line names what you need. Prefer re-reading a file over recalling it — a current copy beats a folded one. One budget per compaction covers both, and a request past it is refused whole, not truncated."
+	return "Bring folded conversation back: search the folded region by query, or read #n positions when a prior summary listed them. Prefer re-reading a file over recalling it — a current copy beats a folded one. One budget per compaction covers both, and a request past it is refused whole, not truncated."
 }
 
 func (r recallContext) Schema() json.RawMessage {

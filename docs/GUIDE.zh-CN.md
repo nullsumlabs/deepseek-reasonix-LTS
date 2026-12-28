@@ -93,6 +93,11 @@ reasoning_language = "auto"      # 可见思考过程语言：auto|zh|en
 # default_mode = "plan"              # 仅用户配置文件；新对话从计划模式开始（恢复的对话保持自己的模式；设置里有对应开关），默认 normal
 # subagent_claims = "strict"          # 仅用户配置文件；默认 optimistic：没有声明 write_paths 的子代理只占用正在写的路径；strict 则让它占整个工作区
 # compact_ratio 是唯一自动维护阈值（默认 0.90；预设 0.70/0.80/0.90）
+# compact_mode = "archive"         # summarize（默认）或把折叠内容归档到文件
+# recent_keep = 2                  # summarize 模式下保留的最近原文条数
+# user_turn_keep_tokens = 8192     # summarize 模式下保留的用户回合 token 预算
+# first_turn_pin_tokens = 1500     # 固定在缓存前缀中的首轮用户消息预算
+# keep = ["errors", "user_marked"] # summarize 模式保留策略
 # max_output_tokens = 0            # 推荐：自动（DeepSeek 默认 high → 约 64K；不是无限）
 # max_output_tokens = 32768        # 普通编码 / 控制费用
 # max_output_tokens = 65536        # 重推理、长工具链

@@ -123,9 +123,11 @@ Technical highlights for advanced users.
 - **Plugin-driven.** MCP servers contribute tools, prompts, and resources;
   Extension Protocol v1 sidecars can also intercept runtime events, contribute
   Providers and structured UI, and ship versioned plugin packages.
-- **Cache-aware context maintenance.** Startup injects a small stable environment
-  summary, stale tool output is snipped/pruned before summary compaction, and the
-  built-in tool schema contract is documented for regression review.
+- **Cache-aware context maintenance.** Startup injects a stable environment
+  summary; compaction summarizes the conversation while retaining a recent
+  verbatim tail and your own turns (`compact_mode = "archive"` writes folded
+  spans to a file instead). The built-in tool schema contract has regression
+  tests.
 - **Zero-friction distribution.** `CGO_ENABLED=0` single binary; cross-compile
   to six targets with one command. The result is a fully self-contained static
   binary — nothing to install on the target machine beyond the binary itself.

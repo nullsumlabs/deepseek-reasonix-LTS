@@ -17,18 +17,19 @@ const (
 	NoopCandidateAbovePhysical CompactionNoopReason = "candidate_above_physical_ceiling"
 	NoopSavingsBelowMinimum    CompactionNoopReason = "savings_below_minimum"
 
-	FailSummaryFailed      CompactionNoopReason = "summary_failed"
-	FailSummaryTimeout     CompactionNoopReason = "summary_timeout"
-	FailSummaryCeiling     CompactionNoopReason = "summary_ceiling"
-	FailSummaryTruncated   CompactionNoopReason = "summary_truncated"
-	FailSummaryNotDigest   CompactionNoopReason = "summary_not_digest"
-	FailContextChanged     CompactionNoopReason = "context_changed"
-	FailHookRefused        CompactionNoopReason = "hook_refused"
-	FailPersistFailed      CompactionNoopReason = "persist_failed"
-	FailResultAboveTrigger CompactionNoopReason = "result_above_trigger"
-	FailCancelled          CompactionNoopReason = "cancelled"
-	FailUnclassified       CompactionNoopReason = "unclassified"
-	FailBusy               CompactionNoopReason = "busy"
+	FailSummaryFailed        CompactionNoopReason = "summary_failed"
+	FailSummaryTimeout       CompactionNoopReason = "summary_timeout"
+	FailSummaryCeiling       CompactionNoopReason = "summary_ceiling"
+	FailSummaryTruncated     CompactionNoopReason = "summary_truncated"
+	FailSummaryNotDigest     CompactionNoopReason = "summary_not_digest"
+	FailSummaryInputTooLarge CompactionNoopReason = "summary_input_too_large"
+	FailContextChanged       CompactionNoopReason = "context_changed"
+	FailHookRefused          CompactionNoopReason = "hook_refused"
+	FailPersistFailed        CompactionNoopReason = "persist_failed"
+	FailResultAboveTrigger   CompactionNoopReason = "result_above_trigger"
+	FailCancelled            CompactionNoopReason = "cancelled"
+	FailUnclassified         CompactionNoopReason = "unclassified"
+	FailBusy                 CompactionNoopReason = "busy"
 )
 
 var (
@@ -52,6 +53,18 @@ func compactionFailureCode(err error) CompactionNoopReason {
 	switch {
 	case errors.As(err, &rejected):
 		return rejected.code
+	case errors.Is(err, errSummaryOutputTruncated):
+		return FailSummaryTruncated
+	case errors.Is(err, errSummaryNotDigest):
+		return FailSummaryNotDigest
+	case errors.Is(err, errSummaryInputTooLarge):
+		return FailSummaryInputTooLarge
+	case errors.Is(err, errSummaryTimeout):
+		return FailSummaryTimeout
+	case errors.Is(err, errSummaryCeiling):
+		return FailSummaryCeiling
+	case errors.Is(err, errSummaryRequestFailed):
+		return FailSummaryFailed
 	case errors.Is(err, errCompressStaleContext):
 		return FailContextChanged
 	case errors.Is(err, errCompactionHookRefused):

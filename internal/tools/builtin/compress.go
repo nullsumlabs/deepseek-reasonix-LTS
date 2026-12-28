@@ -21,7 +21,7 @@ type compressContext struct{}
 func (compressContext) Name() string { return "compress" }
 
 func (compressContext) Description() string {
-	return "Compress a selected part of the current model-visible conversation without deleting visible history. Use only when the user explicitly asks for context compression. Choose `before` to summarize everything before the uniquely matched user turn while keeping that turn and later context, or `after` to summarize from that turn through the last completed turn while keeping the active turn. The anchor must be an exact, unique excerpt from a real user message; use a longer excerpt if the tool reports multiple matches."
+	return "Compress a selected part of the current model-visible conversation without deleting visible history. Use only when the user explicitly asks for context compression. Choose `before` to compress everything before the uniquely matched user turn while keeping that turn and later context, or `after` to compress from that turn through the last completed turn while keeping the active turn. The anchor must be an exact, unique excerpt from a real user message; use a longer excerpt if the tool reports multiple matches."
 }
 
 func (compressContext) Schema() json.RawMessage {

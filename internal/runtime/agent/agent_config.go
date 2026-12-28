@@ -45,16 +45,22 @@ type agentConfig struct {
 	maxSubagentDepth int
 	providerRetries  int
 	// contextWindow and compactRatio decide when at most one provider-visible
-	// checkpoint is installed; archiveDir is where the folded span is written.
+	// checkpoint is installed; archiveDir is where an archived fold is written.
 	contextWindow int
 	compactRatio  float64
+	compactMode   string
+	recentKeep    int
 	archiveDir    string
 	budgets       CompactionBudgets
 }
 
-// CompactionBudgets are the fold's user-owned bounds: how small its result
-// must be. A zero field selects the
-// built-in default, so an unconfigured agent behaves exactly as before.
+// CompactionBudgets are the fold's user-owned bounds: its mode, what it may
+// keep verbatim, and how small its result must be. Zero selects the default.
 type CompactionBudgets struct {
+	Mode                   string
+	RecentKeep             int
+	UserTurnKeepTokens     int
+	FirstTurnPinTokens     int
+	KeepPolicy             KeepPolicy
 	CheckpointCeilingRatio float64
 }
