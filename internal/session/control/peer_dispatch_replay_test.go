@@ -80,9 +80,9 @@ func TestEachMessageSentToAPartnerCarriesTheNextSequenceNumber(t *testing.T) {
 }
 
 // The grant a dispatching session passes on sets the approval posture; it must
-// not reach past the target project's own rules. A deny rule the project holds
-// keeps refusing under an adopted yolo, and a call outside it is the only thing
-// the posture lets through.
+// not reach past the target project's own rules. A YOLO grant arrives as auto
+// so the target project's ask rules still ask, its deny rule still refuses, and
+// a call outside them is the only thing the adopted posture lets through.
 func TestAdoptingAnApprovalGrantDoesNotLiftTheTargetProjectsDenyRules(t *testing.T) {
 	deny, ok := permission.ParseRule("bash(rm:*)")
 	if !ok {
@@ -90,14 +90,14 @@ func TestAdoptingAnApprovalGrantDoesNotLiftTheTargetProjectsDenyRules(t *testing
 	}
 	c := New(Options{Policy: permission.Policy{Deny: []permission.Rule{deny}}})
 	c.AdoptSessionGrant(SessionGrant{Approval: ToolApprovalYolo})
-	if c.ToolApprovalMode() != ToolApprovalYolo {
-		t.Fatalf("posture = %q, want the grant's", c.ToolApprovalMode())
+	if c.ToolApprovalMode() != ToolApprovalAuto {
+		t.Fatalf("posture = %q, want YOLO downgraded to auto", c.ToolApprovalMode())
 	}
 	gate := c.newInteractiveGate()
 	if v, err := permission.VerdictOf(context.Background(), gate, "bash", bashCall(t, "rm -rf build"), false); err != nil || v.Allow {
 		t.Fatalf("a call the project denies under an adopted yolo: allow=%v err=%v", v.Allow, err)
 	}
 	if v, err := permission.VerdictOf(context.Background(), gate, "bash", bashCall(t, "ls"), false); err != nil || !v.Allow {
-		t.Fatalf("a call no rule names under yolo: allow=%v err=%v", v.Allow, err)
+		t.Fatalf("a call no rule names under the adopted posture: allow=%v err=%v", v.Allow, err)
 	}
 }
