@@ -206,12 +206,21 @@ function waitForPackage(
   throw new Error(`${entry.name}@${version} did not become visible in the npm registry`);
 }
 
+// npm signs a provenance attestation only from a CI that can hand it an OIDC
+// token; anywhere else --provenance is refused before upload.
+export function provenanceAvailable(env = process.env) {
+  if (env.GITHUB_ACTIONS) return Boolean(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+  if (env.GITLAB_CI) return Boolean(env.SIGSTORE_ID_TOKEN);
+  return false;
+}
+
 function ensurePackage(
   runner,
   entry,
   version,
   candidateSha,
   stagingTag,
+  provenance,
   attempts,
   sleep,
   log,
@@ -225,11 +234,11 @@ function ensurePackage(
   }
 
   log(`publish ${entry.name}@${version} (${stagingTag})`);
+  const args = ["publish", "--access", "public"];
+  if (provenance) args.push("--provenance");
+  args.push("--tag", stagingTag);
   try {
-    runner(
-      ["publish", "--access", "public", "--provenance", "--tag", stagingTag],
-      { cwd: entry.dir, inherit: true },
-    );
+    runner(args, { cwd: entry.dir, inherit: true });
   } catch (error) {
     // A concurrent or retried publisher may have won after our read. Accept it
     // only when the immutable registry metadata proves the same candidate.
@@ -300,6 +309,7 @@ export function publishPackages({
   // before recovery treats the package as missing.
   attempts = 91,
   log = console.log,
+  provenance = provenanceAvailable(),
 }) {
   if (!Array.isArray(packages) || packages.length === 0) {
     throw new Error("npm publication requires at least one package");
@@ -319,6 +329,7 @@ export function publishPackages({
         version,
         candidateSha,
         stagingTag,
+        provenance,
         attempts,
         sleep,
         log,

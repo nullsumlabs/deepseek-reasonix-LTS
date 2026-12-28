@@ -12,6 +12,11 @@ import (
 
 var cliChannelSecrets = []string{"NPM_TOKEN", "HOMEBREW_TAP_TOKEN"}
 
+// ltsReleaseSecrets are what the fork's own release workflow reads. Guarded the
+// same way as cliChannelSecrets, and only lts-release.yml's publish job may
+// reference them.
+var ltsReleaseSecrets = []string{"NPMJS_AUTH_TOKEN", "HOMEBREW_TAP_TOKEN"}
+
 // cliChannelJob names the two jobs that publish the CLI, and so are the only
 // ones allowed to request id-token or read the registry secrets:
 // release-studio.yml's cli-channels (upstream Studio line) and the fork's own
@@ -185,7 +190,7 @@ func TestOnlyCLIChannelsReferencesRegistrySecrets(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no workflows found: %v", err)
 	}
-	guarded := cliChannelSecrets
+	guarded := append(append([]string{}, cliChannelSecrets...), ltsReleaseSecrets...)
 	for _, file := range files {
 		root := parseWorkflowFile(t, file)
 		jobs := mappingValue(root, "jobs")
@@ -222,9 +227,28 @@ func TestOnlyCLIChannelsReferencesRegistrySecrets(t *testing.T) {
 			}
 			continue
 		}
-		if name, found := refersTo(root, cliChannelSecrets); found {
-			t.Errorf("%s reaches %s, which only release-studio.yml cli-channels may read", file, name)
+		if name, found := refersTo(root, guarded); found {
+			t.Errorf("%s reaches %s, which only release-studio.yml cli-channels and lts-release.yml publish may read", file, name)
 		}
+	}
+}
+
+// The fork's publish job is the one place the fork publishes to npm, so it is
+// the one place its registry secrets may appear.
+func TestLTSReleasePublishJobReadsRegistrySecrets(t *testing.T) {
+	root := parseWorkflowFile(t, "../../.github/workflows/lts-release.yml")
+	job := mappingValue(jobsOf(t, root), "publish")
+	if job == nil {
+		t.Fatal("lts-release.yml publish job is missing")
+	}
+	for _, name := range ltsReleaseSecrets {
+		if !secretRefPattern(name).MatchString(scalarString(job)) {
+			t.Fatalf("lts-release.yml publish does not read secrets.%s", name)
+		}
+	}
+	permissions := mappingValue(job, "permissions")
+	if permissions == nil || mappingScalar(permissions, "id-token") != "write" {
+		t.Fatal("lts-release.yml publish must request id-token: write for npm provenance")
 	}
 }
 

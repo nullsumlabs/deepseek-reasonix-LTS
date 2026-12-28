@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   compareDistTagVersions,
+  provenanceAvailable,
   publishPackages,
 } from "./publish.mjs";
 
@@ -97,11 +98,12 @@ function fixture(
     throw new Error(`unsupported fake npm invocation: ${args.join(" ")}`);
   }
 
-  function publish({ attempts = 2 } = {}) {
+  function publish({ attempts = 2, provenance = true } = {}) {
     const options = {
       packages,
       version,
       candidateSha,
+      provenance,
       runner,
       sleep: () => {},
       log: () => {},
@@ -153,6 +155,25 @@ test("fills a partially published package set before advancing canary", (t) => {
     assert.equal(fx.registry.get(name).tags.get("canary"), "1.5.0-canary.42");
     assert.equal(fx.registry.get(name).tags.has("canary-staging"), false);
   }
+});
+
+test("publishes without a provenance attestation where no CI can sign one", (t) => {
+  const fx = fixture(t);
+  fx.publish({ provenance: false });
+  const publishes = fx.calls.filter(({ args }) => args[0] === "publish");
+  assert.equal(publishes.length, 2);
+  assert.ok(publishes.every(({ args }) => !args.includes("--provenance")));
+});
+
+test("provenanceAvailable follows the CI that can issue an OIDC token", () => {
+  assert.equal(provenanceAvailable({}), false);
+  assert.equal(provenanceAvailable({ GITHUB_ACTIONS: "true" }), false);
+  assert.equal(
+    provenanceAvailable({ GITHUB_ACTIONS: "true", ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.invalid" }),
+    true,
+  );
+  assert.equal(provenanceAvailable({ GITLAB_CI: "true" }), false);
+  assert.equal(provenanceAvailable({ GITLAB_CI: "true", SIGSTORE_ID_TOKEN: "token" }), true);
 });
 
 test("waits through multi-minute npm registry visibility lag", (t) => {
