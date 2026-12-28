@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const { spawnSync } = require("node:child_process");
 
-const pkg = `@nullsumlabs/reasonix-lts-${process.platform}-${process.arch}`;
+const pkg = `@nullsumlabs/reasonix-cli-${process.platform}-${process.arch}`;
 const exe = `reasonix${process.platform === "win32" ? ".exe" : ""}`;
 
 let binary;

@@ -39,7 +39,7 @@ mkdirSync(STAGE, { recursive: true });
 
 const subPackages = [];
 for (const t of TARGETS) {
-  const name = `@nullsumlabs/reasonix-lts-${t.node}`;
+  const name = `@nullsumlabs/reasonix-cli-${t.node}`;
   const dir = join(STAGE, `cli-${t.node}`);
   const exe = t.goos === "windows" ? "reasonix.exe" : "reasonix";
   mkdirSync(join(dir, "bin"), { recursive: true });
@@ -87,7 +87,7 @@ for (const t of TARGETS) {
   subPackages.push({ name, dir });
 }
 
-const mainDir = join(STAGE, "reasonix-lts");
+const mainDir = join(STAGE, "reasonix-cli");
 mkdirSync(mainDir, { recursive: true });
 cpSync(join(HERE, "reasonix", "bin"), join(mainDir, "bin"), { recursive: true });
 cpSync(join(ROOT, "README.md"), join(mainDir, "README.md"));

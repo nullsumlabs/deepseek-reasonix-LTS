@@ -229,7 +229,7 @@ func outdated(found []candidate, minVersion string) string {
 }
 
 func installViaNPM(ctx context.Context, conn Conn, env loginEnv, target remoteOS, minVersion string, flags []string) (bin, version string, err error) {
-	res, err := conn.Exec(ctx, "npm i -g reasonix 2>&1")
+	res, err := conn.Exec(ctx, "npm i -g @nullsumlabs/reasonix-cli 2>&1")
 	if err != nil {
 		return "", "", npmUnavailable(env, err)
 	}

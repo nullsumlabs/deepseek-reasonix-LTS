@@ -21,7 +21,7 @@ This guide is for people who run Reasonix 1.x and want to try or move to 2.x. It
 | Branch | `main-v2` | `studio` (default) |
 | Status | Maintenance / stable | Active development |
 | Desktop app | 1.x desktop, from the [download page](https://reasonix.io/?download=desktop#start) | Reasonix Studio, from the [`studio-v2.*` releases](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true) |
-| CLI | `npm i -g @nullsumlabs/reasonix-lts`, or `brew install nullsumlabs/reasonix-lts/reasonix-lts` | Archives attached to each `v2.x` release |
+| CLI | `npm i -g @nullsumlabs/reasonix-cli`, or `brew install nullsumlabs/reasonix-lts/reasonix-lts` | Archives attached to each `v2.x` release |
 | Issue label | `v2` | `v3` |
 
 ## What the two lines share

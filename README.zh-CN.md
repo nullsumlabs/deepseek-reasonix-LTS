@@ -3,7 +3,7 @@
 </p>
 
 > [!NOTE]
-> **Reasonix LTS** 是 Reasonix 的社区 fork（上游已在 v2.61.0 归档）。本仓库以 `v2.x` GitHub 发布、npm 包 `@nullsumlabs/reasonix-lts` 和 Homebrew tap `nullsumlabs/reasonix-lts` 分发 CLI；Studio 桌面端在此冻结，上游署名与 MIT 协议保留。
+> **Reasonix LTS** 是 Reasonix 的社区 fork（上游已在 v2.61.0 归档）。本仓库以 `v2.x` GitHub 发布、npm 包 `@nullsumlabs/reasonix-cli` 和 Homebrew tap `nullsumlabs/reasonix-lts` 分发 CLI；Studio 桌面端在此冻结，上游署名与 MIT 协议保留。
 
 <p align="center">
   <a href="./README.md">English</a>
@@ -23,10 +23,10 @@
 
 <p align="center">
   <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true"><img src="https://img.shields.io/github/v/release/nullsumlabs/deepseek-reasonix-LTS.svg?filter=studio-v*&include_prereleases&style=flat-square&color=8250df&labelColor=161b22&label=studio%202.x" alt="Reasonix Studio 2.x"/></a>
-  <a href="https://www.npmjs.com/package/reasonix"><img src="https://img.shields.io/npm/v/reasonix.svg?style=flat-square&color=cb3837&labelColor=161b22&logo=npm&logoColor=white" alt="npm version"/></a>
+  <a href="https://www.npmjs.com/package/@nullsumlabs/reasonix-cli"><img src="https://img.shields.io/npm/v/@nullsumlabs/reasonix-cli.svg?style=flat-square&color=cb3837&labelColor=161b22&logo=npm&logoColor=white" alt="npm version"/></a>
   <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nullsumlabs/deepseek-reasonix-LTS/ci.yml?style=flat-square&label=ci&labelColor=161b22&logo=githubactions&logoColor=white" alt="CI"/></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/reasonix.svg?style=flat-square&color=8b949e&labelColor=161b22" alt="license"/></a>
-  <a href="https://www.npmjs.com/package/reasonix"><img src="https://img.shields.io/npm/dm/reasonix.svg?style=flat-square&color=3fb950&labelColor=161b22&label=downloads" alt="downloads"/></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/@nullsumlabs/reasonix-cli.svg?style=flat-square&color=8b949e&labelColor=161b22" alt="license"/></a>
+  <a href="https://www.npmjs.com/package/@nullsumlabs/reasonix-cli"><img src="https://img.shields.io/npm/dm/@nullsumlabs/reasonix-cli.svg?style=flat-square&color=3fb950&labelColor=161b22&label=downloads" alt="downloads"/></a>
   <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/stargazers"><img src="https://img.shields.io/github/stars/nullsumlabs/deepseek-reasonix-LTS.svg?style=flat-square&color=dbab09&labelColor=161b22&logo=github&logoColor=white" alt="GitHub stars"/></a>
   <a href="https://atomgit.com/nullsumlabs/deepseek-reasonix-LTS"><img src="https://atomgit.com/nullsumlabs/deepseek-reasonix-LTS/star/badge.svg" alt="AtomGit stars"/></a>
   <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/graphs/contributors"><img src="https://img.shields.io/github/contributors/nullsumlabs/deepseek-reasonix-LTS.svg?style=flat-square&color=bc8cff&labelColor=161b22&logo=github&logoColor=white" alt="contributors"/></a>
@@ -93,7 +93,7 @@ Reasonix 分为两条版本线，调整的原因见[版本路线公告](https://
 | 版本线 | 分支 | 状态 | 获取方式 |
 | --- | --- | --- | --- |
 | **Reasonix 2.x** | `studio`（当前分支） | 活跃开发 | [Studio 发布页](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true) |
-| **Reasonix 1.x** | [`main-v2`](https://github.com/nullsumlabs/deepseek-reasonix-LTS/tree/main-v2) | 维护 / 稳定 | `npm i -g @nullsumlabs/reasonix-lts` · [发布页](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases) |
+| **Reasonix 1.x** | [`main-v2`](https://github.com/nullsumlabs/deepseek-reasonix-LTS/tree/main-v2) | 维护 / 稳定 | `npm i -g @nullsumlabs/reasonix-cli` · [发布页](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases) |
 
 - **想要稳定**：继续使用 1.x。它会持续收到 Bug 修复、Provider / API 兼容、
   更新器和安全修复，但不再扩展核心架构。
@@ -145,7 +145,7 @@ Reasonix 分为两条版本线，调整的原因见[版本路线公告](https://
 1.x CLI 在任意支持的平台上都可以通过 npm 安装，macOS 也可以使用 Homebrew：
 
 ```sh
-npm i -g @nullsumlabs/reasonix-lts                  # 任意系统;自动拉取对应平台的原生二进制
+npm i -g @nullsumlabs/reasonix-cli                  # 任意系统;自动拉取对应平台的原生二进制
 brew install nullsumlabs/reasonix-lts/reasonix-lts   # macOS
 ```
 

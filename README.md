@@ -4,7 +4,7 @@
 
 > [!NOTE]
 > **Reasonix LTS** is a community fork of Reasonix, archived upstream at v2.61.0.
-> It publishes the CLI as `v2.x` GitHub releases, npm `@nullsumlabs/reasonix-lts`
+> It publishes the CLI as `v2.x` GitHub releases, npm `@nullsumlabs/reasonix-cli`
 > and the `nullsumlabs/reasonix-lts` Homebrew tap. Studio is frozen here;
 > upstream credits and the MIT license are retained.
 
@@ -26,10 +26,10 @@
 
 <p align="center">
   <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true"><img src="https://img.shields.io/github/v/release/nullsumlabs/deepseek-reasonix-LTS.svg?filter=studio-v*&include_prereleases&style=flat-square&color=8250df&labelColor=161b22&label=studio%202.x" alt="Reasonix Studio 2.x"/></a>
-  <a href="https://www.npmjs.com/package/reasonix"><img src="https://img.shields.io/npm/v/reasonix.svg?style=flat-square&color=cb3837&labelColor=161b22&logo=npm&logoColor=white" alt="npm version"/></a>
+  <a href="https://www.npmjs.com/package/@nullsumlabs/reasonix-cli"><img src="https://img.shields.io/npm/v/@nullsumlabs/reasonix-cli.svg?style=flat-square&color=cb3837&labelColor=161b22&logo=npm&logoColor=white" alt="npm version"/></a>
   <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nullsumlabs/deepseek-reasonix-LTS/ci.yml?style=flat-square&label=ci&labelColor=161b22&logo=githubactions&logoColor=white" alt="CI"/></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/reasonix.svg?style=flat-square&color=8b949e&labelColor=161b22" alt="license"/></a>
-  <a href="https://www.npmjs.com/package/reasonix"><img src="https://img.shields.io/npm/dm/reasonix.svg?style=flat-square&color=3fb950&labelColor=161b22&label=downloads" alt="downloads"/></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/@nullsumlabs/reasonix-cli.svg?style=flat-square&color=8b949e&labelColor=161b22" alt="license"/></a>
+  <a href="https://www.npmjs.com/package/@nullsumlabs/reasonix-cli"><img src="https://img.shields.io/npm/dm/@nullsumlabs/reasonix-cli.svg?style=flat-square&color=3fb950&labelColor=161b22&label=downloads" alt="downloads"/></a>
   <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/stargazers"><img src="https://img.shields.io/github/stars/nullsumlabs/deepseek-reasonix-LTS.svg?style=flat-square&color=dbab09&labelColor=161b22&logo=github&logoColor=white" alt="GitHub stars"/></a>
   <a href="https://atomgit.com/nullsumlabs/deepseek-reasonix-LTS"><img src="https://atomgit.com/nullsumlabs/deepseek-reasonix-LTS/star/badge.svg" alt="AtomGit stars"/></a>
   <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/graphs/contributors"><img src="https://img.shields.io/github/contributors/nullsumlabs/deepseek-reasonix-LTS.svg?style=flat-square&color=bc8cff&labelColor=161b22&logo=github&logoColor=white" alt="contributors"/></a>
@@ -98,7 +98,7 @@ Reasonix ships on two lines. See the [version roadmap announcement](https://gith
 | Line | Branch | Status | Get it |
 | --- | --- | --- | --- |
 | **Reasonix 2.x** | `studio` (this branch) | Active development | [Studio releases](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true) |
-| **Reasonix 1.x** | [`main-v2`](https://github.com/nullsumlabs/deepseek-reasonix-LTS/tree/main-v2) | Maintenance / stable | `npm i -g @nullsumlabs/reasonix-lts` · [releases](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases) |
+| **Reasonix 1.x** | [`main-v2`](https://github.com/nullsumlabs/deepseek-reasonix-LTS/tree/main-v2) | Maintenance / stable | `npm i -g @nullsumlabs/reasonix-cli` · [releases](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases) |
 
 - **Want something stable?** Stay on 1.x. It keeps receiving bug fixes,
   provider/API compatibility, updater and security fixes; its core architecture
@@ -165,7 +165,7 @@ The 1.x CLI installs through npm on any supported platform, or Homebrew on
 macOS:
 
 ```sh
-npm i -g @nullsumlabs/reasonix-lts                  # any OS; pulls the prebuilt native binary
+npm i -g @nullsumlabs/reasonix-cli                  # any OS; pulls the prebuilt native binary
 brew install nullsumlabs/reasonix-lts/reasonix-lts   # macOS
 ```
 

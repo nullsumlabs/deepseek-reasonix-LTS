@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	npmPlatformPkgPrefix = "@nullsumlabs/reasonix-lts-"
-	brewCaskName         = "reasonix"
+	npmPlatformPkgPrefix = "@nullsumlabs/reasonix-cli-"
+	brewCaskName         = "reasonix-lts"
 )
 
 var upgradeExecutable = os.Executable
@@ -65,7 +65,7 @@ func checkSelfReplaceable() error {
 	resolved, _ := resolveSymlinks(exe)
 	switch {
 	case npmOwnedExecutable(resolved):
-		return &managedInstallError{manager: "npm", command: "npm install -g reasonix@latest"}
+		return &managedInstallError{manager: "npm", command: "npm install -g @nullsumlabs/reasonix-cli@latest"}
 	case brewOwnedExecutable(resolved):
 		return &managedInstallError{manager: "Homebrew", command: "brew upgrade --cask " + brewCaskName}
 	}

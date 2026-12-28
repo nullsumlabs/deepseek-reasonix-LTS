@@ -1,5 +1,5 @@
 {
-  "name": "@nullsumlabs/reasonix-lts",
+  "name": "@nullsumlabs/reasonix-cli",
   "version": "0.0.0",
   "description": "Cache-first DeepSeek coding agent for the terminal.",
   "bin": {
@@ -29,11 +29,11 @@
     "tui"
   ],
   "optionalDependencies": {
-    "@nullsumlabs/reasonix-lts-darwin-arm64": "0.0.0",
-    "@nullsumlabs/reasonix-lts-darwin-x64": "0.0.0",
-    "@nullsumlabs/reasonix-lts-linux-arm64": "0.0.0",
-    "@nullsumlabs/reasonix-lts-linux-x64": "0.0.0",
-    "@nullsumlabs/reasonix-lts-win32-arm64": "0.0.0",
-    "@nullsumlabs/reasonix-lts-win32-x64": "0.0.0"
+    "@nullsumlabs/reasonix-cli-darwin-arm64": "0.0.0",
+    "@nullsumlabs/reasonix-cli-darwin-x64": "0.0.0",
+    "@nullsumlabs/reasonix-cli-linux-arm64": "0.0.0",
+    "@nullsumlabs/reasonix-cli-linux-x64": "0.0.0",
+    "@nullsumlabs/reasonix-cli-win32-arm64": "0.0.0",
+    "@nullsumlabs/reasonix-cli-win32-x64": "0.0.0"
   }
 }

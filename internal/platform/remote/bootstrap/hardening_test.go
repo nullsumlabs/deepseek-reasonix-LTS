@@ -101,7 +101,7 @@ func TestAutoInstallPreservesNPMFailureWhenNoUploadBinaryExists(t *testing.T) {
 		switch {
 		case strings.Contains(cmd, "command -v reasonix"):
 			return ok("\n")
-		case strings.Contains(cmd, "npm i -g reasonix"):
+		case strings.Contains(cmd, "npm i -g @nullsumlabs/reasonix-cli"):
 			return remote.ExecResult{Stdout: []byte("permission denied"), ExitCode: 1}, nil
 		default:
 			return ok("")
@@ -132,7 +132,7 @@ func TestAutoInstallDownloadsVerifiedCrossPlatformBinaryAfterNPMFailure(t *testi
 	uploaded := uploadedBinPath(root, "reasonix")
 	conn := newFakeConn(t, root, func(cmd string) (remote.ExecResult, error) {
 		switch {
-		case strings.Contains(cmd, "npm i -g reasonix"):
+		case strings.Contains(cmd, "npm i -g @nullsumlabs/reasonix-cli"):
 			return remote.ExecResult{Stdout: []byte("npm: command not found"), ExitCode: 127}, nil
 		case strings.Contains(cmd, "command -v reasonix"):
 			if _, err := os.Stat(uploaded); err == nil {

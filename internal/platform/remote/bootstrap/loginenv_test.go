@@ -175,7 +175,7 @@ func npmOnlyUnderNVM(t *testing.T, root string, withNPM bool, captures *int) *fa
 			return ok("rc banner\n" + block(nvmBin+":/usr/bin"))
 		case strings.Contains(cmd, "uname"):
 			return ok("Linux aarch64\n")
-		case strings.Contains(cmd, "npm i -g reasonix"):
+		case strings.Contains(cmd, "npm i -g @nullsumlabs/reasonix-cli"):
 			if !has || !withNPM {
 				return remote.ExecResult{Stdout: []byte("sh: 1: npm: not found"), ExitCode: 127}, nil
 			}
@@ -219,7 +219,7 @@ func TestEnsureServeInstallsThroughCapturedPath(t *testing.T) {
 	if captures != 1 {
 		t.Fatalf("env captured %d times, want once for the connection", captures)
 	}
-	for _, c := range []string{"npm i -g reasonix", "nohup"} {
+	for _, c := range []string{"npm i -g @nullsumlabs/reasonix-cli", "nohup"} {
 		if !conn.ranContaining(c) {
 			t.Fatalf("never ran %q", c)
 		}

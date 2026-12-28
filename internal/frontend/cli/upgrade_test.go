@@ -591,7 +591,7 @@ func npmLayout(t *testing.T, pkgName string) string {
 func brewLayout(t *testing.T) (exe, link string) {
 	t.Helper()
 	root := testenv.TempDir(t)
-	dir := filepath.Join(root, "Caskroom", "reasonix", "2.31.0")
+	dir := filepath.Join(root, "Caskroom", "reasonix-lts", "2.31.0")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -619,9 +619,9 @@ func useExecutable(t *testing.T, exe string) {
 func TestCheckSelfReplaceableNamesTheOwningManager(t *testing.T) {
 	brewExe, brewLink := brewLayout(t)
 	for _, c := range []struct{ name, exe, command string }{
-		{"npm", npmLayout(t, "@nullsumlabs/reasonix-lts-win32-x64"), "npm install -g reasonix@latest"},
-		{"brew via symlink", brewLink, "brew upgrade --cask reasonix"},
-		{"brew direct", brewExe, "brew upgrade --cask reasonix"},
+		{"npm", npmLayout(t, "@nullsumlabs/reasonix-cli-win32-x64"), "npm install -g @nullsumlabs/reasonix-cli@latest"},
+		{"brew via symlink", brewLink, "brew upgrade --cask reasonix-lts"},
+		{"brew direct", brewExe, "brew upgrade --cask reasonix-lts"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			useExecutable(t, c.exe)
@@ -636,8 +636,8 @@ func TestCheckSelfReplaceableNamesTheOwningManager(t *testing.T) {
 func TestApplyCLIReleaseRefusesManagedInstallsWithoutTouchingThem(t *testing.T) {
 	brewExe, _ := brewLayout(t)
 	for _, c := range []struct{ name, exe, command string }{
-		{"npm", npmLayout(t, "@nullsumlabs/reasonix-lts-win32-x64"), "npm install -g reasonix@latest"},
-		{"brew", brewExe, "brew upgrade --cask reasonix"},
+		{"npm", npmLayout(t, "@nullsumlabs/reasonix-cli-win32-x64"), "npm install -g @nullsumlabs/reasonix-cli@latest"},
+		{"brew", brewExe, "brew upgrade --cask reasonix-lts"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			useExecutable(t, c.exe)
