@@ -27,11 +27,13 @@ func TestMuxCarriesAHundredPanesOnOneConnection(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for _, rt := range rts {
-		wg.Go(func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			for range frames {
 				rt.Events.Emit(notice(rt.ID))
 			}
-		})
+		}()
 	}
 	wg.Wait()
 
