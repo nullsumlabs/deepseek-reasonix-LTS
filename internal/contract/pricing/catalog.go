@@ -68,6 +68,12 @@ var chineseStatutoryHolidays = []string{
 // checkedOn is when the tables below were last read off the vendors' pages.
 const checkedOn = "2026-08-22"
 
+// longcatCheckedOn is when the LongCat rows were last read off the vendor's
+// pages. 2026-12-28: make pricecheck re-read both the USD and CNY pages and both
+// rows agreed. Separate from checkedOn because the MiMo rows sharing it were not
+// re-read (its page renders prices in the browser).
+const longcatCheckedOn = "2026-12-28"
+
 // deepseekCheckedOn is when the DeepSeek rows were last read off that vendor's
 // page. Separate from checkedOn, because confirming one vendor's prices says
 // nothing about another's and a shared date would claim that it did.
