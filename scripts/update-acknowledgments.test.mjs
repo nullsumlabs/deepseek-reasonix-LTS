@@ -7,7 +7,7 @@ const person = (login, contributions) => ({ login, type: "User", contributions, 
 
 function fixture() {
   const rows = [
-    person("esengine", 900),
+    person("nullsumlabs", 900),
     { type: "Anonymous", name: "yhh", email: "", contributions: 800 },
     { type: "Anonymous", name: "reasonix", email: "", contributions: 700 },
     { type: "Anonymous", name: "merge-order-check", email: "", contributions: 600 },
@@ -24,7 +24,7 @@ const excluded = thanksExclusions("nullsumlabs/deepseek-reasonix-LTS", {});
 test("owner, alias, tool identity, bot and unlinked anonymous entries are left out", () => {
   const top = selectTop(fixture(), excluded);
   const labels = top.map((row) => row.login);
-  for (const gone of ["esengine", "yhh", "reasonix", "merge-order-check", "dependabot[bot]", "Some Person"]) {
+  for (const gone of ["nullsumlabs", "yhh", "reasonix", "merge-order-check", "dependabot[bot]", "Some Person"]) {
     assert.ok(!labels.includes(gone), gone);
   }
   assert.ok(top.every((row) => row.login && row.url));
@@ -44,7 +44,7 @@ test("order is by commits, ties by login, whatever order the API answered in", (
 });
 
 test("a declared name is excluded case-insensitively, as a login too", () => {
-  const rows = [person("ESENGINE", 9), person("Reasonix", 8), person("ok", 1)];
+  const rows = [person("NULLSUMLABS", 9), person("Reasonix", 8), person("ok", 1)];
   assert.deepEqual(selectTop(rows, excluded).map((row) => row.login), ["ok"]);
 });
 

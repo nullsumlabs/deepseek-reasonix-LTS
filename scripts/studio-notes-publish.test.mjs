@@ -96,7 +96,7 @@ test("only a confirmed upload produces the notes pointer", () => {
 test("stable publications deploy from website without widening Pages or signing permissions", () => {
   const job = workflow.match(/^  website:\n[\s\S]*?(?=^  [a-z][a-z-]*:|$(?![\s\S]))/m)?.[0] ?? "";
   assert.match(job, /needs: \[resolve, publish\]/);
-  assert.match(job, /github\.repository == 'esengine\/DeepSeek-Reasonix'/);
+  assert.match(job, /github\.repository == 'nullsumlabs\/deepseek-reasonix-LTS'/);
   assert.match(job, /needs\.resolve\.outputs\.candidate != 'true'/);
   assert.match(job, /actions: write/);
   assert.doesNotMatch(job, /id-token:|pages:|secrets:/);
