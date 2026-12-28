@@ -34,7 +34,7 @@ checksum:
   algorithm: sha256
 
 homebrew_casks:
-  - name: reasonix
+  - name: reasonix-lts
     ids: [reasonix]
     # Prereleases (including v*-preview.* and v*-rc*) must not update the stable
     # tap; brew has no separate prerelease channel, so uploading either cask
@@ -43,11 +43,11 @@ homebrew_casks:
     # longer drags brew along — a stable `v*` cask can ship while npm stays on rc.
     skip_upload: "auto"
     repository:
-      owner: esengine
-      name: homebrew-reasonix
+      owner: nullsumlabs
+      name: homebrew-reasonix-lts
       branch: main
       token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    homepage: "https://github.com/esengine/DeepSeek-Reasonix"
+    homepage: "https://github.com/nullsumlabs/deepseek-reasonix-LTS"
     description: "Cache-first DeepSeek coding agent for the terminal."
     commit_author:
       name: reasonix

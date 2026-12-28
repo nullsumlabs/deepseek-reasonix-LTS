@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -356,26 +355,12 @@ func (s *DeviceShare) setCloudStatus(status func() CloudRemoteStatus) {
 	s.mu.Unlock()
 }
 
-// CloudOffer draws a public, account-gated link for this Studio. The link
-// deliberately carries no token: a phone must sign in as the same owner, and
-// the platform checks that the target is currently online before connecting.
+// CloudOffer draws a public, account-gated link for this Studio. Reasonix LTS
+// hosts neither the relay nor the remote page upstream's reasonix.io/remote
+// served, so there is no offer to draw; sharing on the local network is
+// unaffected.
 func (s *DeviceShare) CloudOffer() (CloudShareOffer, error) {
-	s.mu.Lock()
-	status := s.cloudStatus
-	s.mu.Unlock()
-	if status == nil {
-		return CloudShareOffer{}, errors.New("Internet remote access is not ready")
-	}
-	current := status()
-	if !current.Online || strings.TrimSpace(current.DeviceID) == "" {
-		return CloudShareOffer{}, errors.New("this Studio is not online for Internet remote access")
-	}
-	link := "https://reasonix.io/remote/?device=" + url.QueryEscape(current.DeviceID)
-	svg, err := QRSVG(link)
-	if err != nil {
-		return CloudShareOffer{}, err
-	}
-	return CloudShareOffer{URL: link, QR: svg}, nil
+	return CloudShareOffer{}, errors.New("Internet remote access is not available in Reasonix LTS")
 }
 
 // Status reports what is open, what could be, and who is paired.

@@ -1,11 +1,7 @@
 name: Deploy Web Studio
 
 on:
-  push:
-    branches: [studio]
-    paths:
-      - "desktop/frontend-next/**"
-      - ".github/workflows/deploy-web-studio.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

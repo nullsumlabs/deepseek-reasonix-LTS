@@ -60,7 +60,7 @@ progress merger and retire its checkpoint reservation. The real job manager owns
 these releases even when it declines launch; caller status/list heuristics do not.
 
 This slice uses the accepted registry API. The separate pending admission
-and token-cleanup change is [#14464](https://github.com/esengine/DeepSeek-Reasonix/pull/14464).
+and token-cleanup change is [#14464](https://github.com/nullsumlabs/deepseek-reasonix-LTS/pull/14464).
 
 Adapting the finalizer to that returned token is a separate composition step;
 this slice does not retroactively give legacy ID-only cleanup generation safety.

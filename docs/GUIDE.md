@@ -589,7 +589,7 @@ install. `serve_install = "auto"` tries, in order:
 2. **Upload this machine's binary**, when the platforms match.
 3. **Download here and push over SFTP**, for a host with no route to the
    release.
-4. **npm**, last. `npm i -g reasonix` installs the same static binary but needs
+4. **npm**, last. `npm i -g @nullsumlabs/reasonix-lts` installs the same static binary but needs
    Node ≥18 over there to do it; it stays because a network that mirrors npm
    while throttling GitHub is a real one.
 

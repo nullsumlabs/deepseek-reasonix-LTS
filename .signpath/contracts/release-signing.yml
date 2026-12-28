@@ -1,7 +1,7 @@
 version: 1
 project_slug: DeepSeek-Reasonix
 signing_policy_slug: release-signing
-repository_url: https://github.com/esengine/DeepSeek-Reasonix.git
+repository_url: https://github.com/nullsumlabs/deepseek-reasonix-LTS.git
 allowed_branch_names:
   - studio
 allowed_build_definitions:

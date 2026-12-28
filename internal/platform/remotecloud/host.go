@@ -27,14 +27,18 @@ import (
 	"reasonix/internal/platform/account"
 )
 
-const DefaultRelayURL = "wss://remote.reasonix.io"
+// DefaultRelayURL is empty in Reasonix LTS: upstream's message relay is not
+// the fork's to use and the fork hosts none. REASONIX_REMOTE_URL points a
+// Studio at a relay (wss://) to enable Internet remote access.
+const DefaultRelayURL = ""
 
 const desktopResponseChunk = 24 << 10
 
 var (
-	errAccountChanged = errors.New("remote cloud: account changed")
-	errRelayRefused   = errors.New("remote cloud: relay refused the connection")
-	errRelayInsecure  = errors.New("remote cloud: the relay address must start with wss://")
+	errAccountChanged     = errors.New("remote cloud: account changed")
+	errRelayRefused       = errors.New("remote cloud: relay refused the connection")
+	errRelayInsecure      = errors.New("remote cloud: the relay address must start with wss://")
+	errRelayNotConfigured = errors.New("remote cloud: no relay is configured (set REASONIX_REMOTE_URL)")
 )
 
 type unavailableReason string
@@ -214,6 +218,10 @@ func (h *Host) publish(status Status) {
 
 func (h *Host) Run(ctx context.Context) {
 	defer h.dropControllers()
+	if h.relayURL == "" {
+		h.publish(Status{Reason: unavailableRelayUnreachable, Error: errRelayNotConfigured.Error()})
+		return
+	}
 	backoff := time.Second
 	for ctx.Err() == nil {
 		h.expireSuspended(time.Now())

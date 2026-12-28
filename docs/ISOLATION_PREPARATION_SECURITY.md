@@ -91,7 +91,7 @@ release has no preparation API, so they are not preceding-product defects.
 
 A captured Git tree is not a complete immutable filesystem view. Existing stat
 cache, hidden edit, ignored-file, filter, symlink and native metadata boundaries
-remain; [snapshot content work](https://github.com/esengine/DeepSeek-Reasonix/pull/14371)
+remain; [snapshot content work](https://github.com/nullsumlabs/deepseek-reasonix-LTS/pull/14371)
 is a separate pending review.
 
 Stable Git identities do not prove identical

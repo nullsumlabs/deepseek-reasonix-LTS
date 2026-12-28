@@ -7,7 +7,7 @@ reviewed: 2026-10-12
 
 # Intelligent UI implementation
 
-[RFC #12584](https://github.com/esengine/DeepSeek-Reasonix/issues/12584) defines the staged design. The desktop implementation covers recovery and measurement (P0), followed by the hidden `render_surface` tool, typed fields and choice cards (P1). TUI changes remain deferred by the owner.
+[RFC #12584](https://github.com/nullsumlabs/deepseek-reasonix-LTS/issues/12584) defines the staged design. The desktop implementation covers recovery and measurement (P0), followed by the hidden `render_surface` tool, typed fields and choice cards (P1). TUI changes remain deferred by the owner.
 
 ## Recovery boundary
 

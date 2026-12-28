@@ -11,7 +11,7 @@ reviewed: 2026-09-25
 
 This page tracks what Reasonix 2.x still has to deliver, how it ships, and which decisions are still open.
 
-- Why there are two release lines: the [version roadmap announcement](https://github.com/esengine/DeepSeek-Reasonix/discussions/10748).
+- Why there are two release lines: the [version roadmap announcement](https://github.com/nullsumlabs/deepseek-reasonix-LTS/discussions/10748).
 - How to move between them: [Moving from 1.x to 2.x](./MIGRATING.md).
 
 ## Release lines

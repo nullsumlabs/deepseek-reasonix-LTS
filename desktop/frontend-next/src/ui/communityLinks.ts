@@ -1,4 +1,4 @@
-const REPO = "https://github.com/esengine/DeepSeek-Reasonix";
+const REPO = "https://github.com/nullsumlabs/deepseek-reasonix-LTS";
 
 export const COMMUNITY = {
   qqName: "DeepSeek-Reasonix官方群",

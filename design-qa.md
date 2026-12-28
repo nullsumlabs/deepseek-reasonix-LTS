@@ -101,7 +101,7 @@ alternative browser surface was used to bypass that refusal.
 final result: passed
 
 Clear Blue and Tea Green implement the two approved colour directions for
-[#12909](https://github.com/esengine/DeepSeek-Reasonix/issues/12909).
+[#12909](https://github.com/nullsumlabs/deepseek-reasonix-LTS/issues/12909).
 The existing default remains the baseline. Layout, typography, copy and brand
 assets follow the product rather than generated mockup variations.
 
@@ -338,7 +338,7 @@ removing local binding metadata and answered video payloads from model requests.
 The workspace palette and preparation states reuse existing typography and
 tokens. Real Git checks cover branches, creation, retry and cancellation; visual
 QA passed. Captures remain in
-[PR #13598](https://github.com/esengine/DeepSeek-Reasonix/pull/13598).
+[PR #13598](https://github.com/nullsumlabs/deepseek-reasonix-LTS/pull/13598).
 
 工作目录面板与准备状态复用现有字号、图标和表面样式；真实 Git 验证了分支搜索、
 占用状态、路径展开、创建、成功、失败重试与取消。无残留的 P0/P1/P2 视觉问题，

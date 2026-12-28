@@ -12,6 +12,15 @@ import (
 
 var cliChannelSecrets = []string{"NPM_TOKEN", "HOMEBREW_TAP_TOKEN"}
 
+// cliChannelJob names the two jobs that publish the CLI, and so are the only
+// ones allowed to request id-token or read the registry secrets:
+// release-studio.yml's cli-channels (upstream Studio line) and the fork's own
+// lts-release.yml publish job.
+func cliChannelJob(workflow, job string) bool {
+	return (workflow == "release-studio.yml" && job == "cli-channels") ||
+		(workflow == "lts-release.yml" && job == "publish")
+}
+
 func parseWorkflowFile(t *testing.T, path string) *yaml.Node {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -164,8 +173,8 @@ func TestNoWorkflowGrantsIDTokenOrBroadPermissionsOutsideCLIChannels(t *testing.
 				t.Errorf("%s job %s: %s", file, name, msg)
 				continue
 			}
-			if mappingScalar(permissions, "id-token") != "" && !(filepath.Base(file) == "release-studio.yml" && name == "cli-channels") {
-				t.Errorf("%s job %s requests id-token; only release-studio.yml cli-channels may", file, name)
+			if mappingScalar(permissions, "id-token") != "" && !cliChannelJob(filepath.Base(file), name) {
+				t.Errorf("%s job %s requests id-token; only release-studio.yml cli-channels and lts-release.yml publish may", file, name)
 			}
 		}
 	}
@@ -195,6 +204,21 @@ func TestOnlyCLIChannelsReferencesRegistrySecrets(t *testing.T) {
 			}
 			if what, found := refersTo(mappingValue(root, "env"), guarded); found {
 				t.Errorf("release-studio.yml workflow env reaches %s", what)
+			}
+			continue
+		}
+		if filepath.Base(file) == "lts-release.yml" {
+			for i := 0; i+1 < len(jobs.Content); i += 2 {
+				name, job := jobs.Content[i].Value, jobs.Content[i+1]
+				if name == "publish" {
+					continue
+				}
+				if what, found := refersTo(job, guarded); found {
+					t.Errorf("lts-release.yml job %s reaches %s; only publish may", name, what)
+				}
+			}
+			if what, found := refersTo(mappingValue(root, "env"), guarded); found {
+				t.Errorf("lts-release.yml workflow env reaches %s", what)
 			}
 			continue
 		}

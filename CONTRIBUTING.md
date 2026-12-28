@@ -13,7 +13,7 @@ everything you need to get started.
 ## Getting started
 
 ```bash
-git clone https://github.com/esengine/DeepSeek-Reasonix.git
+git clone https://github.com/nullsumlabs/deepseek-reasonix-LTS.git
 cd DeepSeek-Reasonix
 go build ./cmd/reasonix    # builds the CLI binary
 go test ./...              # runs the full test suite
@@ -179,7 +179,7 @@ ci: add golangci-lint and govulncheck
 ## Submitting changes
 
 Reasonix ships on two lines (see the
-[version roadmap](https://github.com/esengine/DeepSeek-Reasonix/discussions/10748)),
+[version roadmap](https://github.com/nullsumlabs/deepseek-reasonix-LTS/discussions/10748)),
 and each takes different changes:
 
 | Line | Branch | Takes |

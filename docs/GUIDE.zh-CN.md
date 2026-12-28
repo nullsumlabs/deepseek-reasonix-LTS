@@ -475,7 +475,7 @@ glibc —— 所以把它放过去是一次文件传输，不是安装。`serve_
    ~21MB 的归档，比笔记本把它推上去快得多。
 2. **上传本机二进制**，平台相同时。
 3. **本机下载再经 SFTP 推上去**，给连不上发布源的主机用。
-4. **npm**，最后。`npm i -g reasonix` 装的是同一个静态二进制，但要求那边有 Node ≥18；保留它
+4. **npm**，最后。`npm i -g @nullsumlabs/reasonix-lts` 装的是同一个静态二进制，但要求那边有 Node ≥18；保留它
    是因为"npm 有镜像、GitHub 被限速"的网络是真实存在的。
 
 把 `serve_install` 设成 `npm` / `upload` / `never` 可以只走其中一条。连接前用

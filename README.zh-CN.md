@@ -2,8 +2,8 @@
   <img src="docs/logo-ghost-wave-effect.svg" alt="Reasonix" width="360"/>
 </p>
 
-> [!WARNING]
-> **Reasonix 已于 2026-11-12 起停止维护。** 最后一个版本为 v2.61.0，此后不再发布新版本、修复缺陷或处理 Issue。项目采用 MIT 协议，欢迎 fork。详见[公告](https://github.com/esengine/DeepSeek-Reasonix/issues/15109)。
+> [!NOTE]
+> **Reasonix LTS** 是 Reasonix 的社区 fork（上游已在 v2.61.0 归档）。本仓库以 `v2.x` GitHub 发布、npm 包 `@nullsumlabs/reasonix-lts` 和 Homebrew tap `nullsumlabs/reasonix-lts` 分发 CLI；Studio 桌面端在此冻结，上游署名与 MIT 协议保留。
 
 <p align="center">
   <a href="./README.md">English</a>
@@ -18,23 +18,23 @@
   &nbsp;·&nbsp;
   <a href="./docs/SPEC.md">规格</a>
   &nbsp;·&nbsp;
-  <a href="https://esengine.github.io/DeepSeek-Reasonix/">官方网站</a>
+  <a href="https://nullsumlabs.github.io/deepseek-reasonix-LTS/">官方网站</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/esengine/DeepSeek-Reasonix/releases?q=studio-v&expanded=true"><img src="https://img.shields.io/github/v/release/esengine/DeepSeek-Reasonix.svg?filter=studio-v*&include_prereleases&style=flat-square&color=8250df&labelColor=161b22&label=studio%202.x" alt="Reasonix Studio 2.x"/></a>
+  <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true"><img src="https://img.shields.io/github/v/release/nullsumlabs/deepseek-reasonix-LTS.svg?filter=studio-v*&include_prereleases&style=flat-square&color=8250df&labelColor=161b22&label=studio%202.x" alt="Reasonix Studio 2.x"/></a>
   <a href="https://www.npmjs.com/package/reasonix"><img src="https://img.shields.io/npm/v/reasonix.svg?style=flat-square&color=cb3837&labelColor=161b22&logo=npm&logoColor=white" alt="npm version"/></a>
-  <a href="https://github.com/esengine/DeepSeek-Reasonix/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/esengine/DeepSeek-Reasonix/ci.yml?style=flat-square&label=ci&labelColor=161b22&logo=githubactions&logoColor=white" alt="CI"/></a>
+  <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nullsumlabs/deepseek-reasonix-LTS/ci.yml?style=flat-square&label=ci&labelColor=161b22&logo=githubactions&logoColor=white" alt="CI"/></a>
   <a href="./LICENSE"><img src="https://img.shields.io/npm/l/reasonix.svg?style=flat-square&color=8b949e&labelColor=161b22" alt="license"/></a>
   <a href="https://www.npmjs.com/package/reasonix"><img src="https://img.shields.io/npm/dm/reasonix.svg?style=flat-square&color=3fb950&labelColor=161b22&label=downloads" alt="downloads"/></a>
-  <a href="https://github.com/esengine/DeepSeek-Reasonix/stargazers"><img src="https://img.shields.io/github/stars/esengine/DeepSeek-Reasonix.svg?style=flat-square&color=dbab09&labelColor=161b22&logo=github&logoColor=white" alt="GitHub stars"/></a>
-  <a href="https://atomgit.com/esengine/DeepSeek-Reasonix"><img src="https://atomgit.com/esengine/DeepSeek-Reasonix/star/badge.svg" alt="AtomGit stars"/></a>
-  <a href="https://github.com/esengine/DeepSeek-Reasonix/graphs/contributors"><img src="https://img.shields.io/github/contributors/esengine/DeepSeek-Reasonix.svg?style=flat-square&color=bc8cff&labelColor=161b22&logo=github&logoColor=white" alt="contributors"/></a>
+  <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/stargazers"><img src="https://img.shields.io/github/stars/nullsumlabs/deepseek-reasonix-LTS.svg?style=flat-square&color=dbab09&labelColor=161b22&logo=github&logoColor=white" alt="GitHub stars"/></a>
+  <a href="https://atomgit.com/nullsumlabs/deepseek-reasonix-LTS"><img src="https://atomgit.com/nullsumlabs/deepseek-reasonix-LTS/star/badge.svg" alt="AtomGit stars"/></a>
+  <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/graphs/contributors"><img src="https://img.shields.io/github/contributors/nullsumlabs/deepseek-reasonix-LTS.svg?style=flat-square&color=bc8cff&labelColor=161b22&logo=github&logoColor=white" alt="contributors"/></a>
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/27020?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-27020" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/27020/monthly?language=Go" alt="esengine/DeepSeek-Reasonix | Trendshift" width="250" height="55"/></a>
-  <a href="https://trendshift.io/repositories/27020?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-27020" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/27020" alt="esengine/DeepSeek-Reasonix | Trendshift" width="250" height="55"/></a>
+  <a href="https://trendshift.io/repositories/27020?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-27020" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/27020/monthly?language=Go" alt="nullsumlabs/deepseek-reasonix-LTS | Trendshift" width="250" height="55"/></a>
+  <a href="https://trendshift.io/repositories/27020?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-27020" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/27020" alt="nullsumlabs/deepseek-reasonix-LTS | Trendshift" width="250" height="55"/></a>
 </p>
 
 <br/>
@@ -60,7 +60,7 @@ Reasonix 是一个开源的 AI 编程助手。程序跑在你的电脑上；AI �
 
 下载、填模型密钥、打开项目。第一次用，从桌面应用 Studio 开始。
 
-1. 从[发布页](https://github.com/esengine/DeepSeek-Reasonix/releases?q=studio-v&expanded=true)下载并安装桌面应用 Reasonix Studio。
+1. 从[发布页](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true)下载并安装桌面应用 Reasonix Studio。
 2. 打开应用，按提示填入模型服务商和密钥。
 3. 打开你的项目文件夹，写下想做的事，例如“给 http 客户端加上失败重试”。
 4. 按你选的档位，该问你的操作它会先停下来问；同意就继续，不同意就拒绝。
@@ -80,7 +80,7 @@ Reasonix 是一个开源的 AI 编程助手。程序跑在你的电脑上；AI �
 
 DeepSeek Harness（`dsh`）可以通过 ACP 把任务交给 Reasonix 作为子智能体去做。本仓库为此发布了一个插件索引：
 
-1. 在运行 `dsh` 的机器上先运行 `reasonix setup`。在 DSH 网页界面打开“自定义插件市场”（插件，更多），再到 Discover 页添加这个索引：`https://raw.githubusercontent.com/esengine/DeepSeek-Reasonix/studio/integrations/dsh-plugin/market-index.json`
+1. 在运行 `dsh` 的机器上先运行 `reasonix setup`。在 DSH 网页界面打开“自定义插件市场”（插件，更多），再到 Discover 页添加这个索引：`https://raw.githubusercontent.com/nullsumlabs/deepseek-reasonix-LTS/studio/integrations/dsh-plugin/market-index.json`
 2. 从中安装“Reasonix subagent”。
 3. 打开这个插件的页面，把它的开关打开。关着的时候模型没有 `reasonix` 工具，可能改在自己的 shell 里直接运行 `reasonix -p`，看起来像委派，其实不是。
 
@@ -88,12 +88,12 @@ DeepSeek Harness（`dsh`）可以通过 ACP 把任务交给 Reasonix 作为子�
 
 ## 版本
 
-Reasonix 分为两条版本线，调整的原因见[版本路线公告](https://github.com/esengine/DeepSeek-Reasonix/discussions/10748)。
+Reasonix 分为两条版本线，调整的原因见[版本路线公告](https://github.com/nullsumlabs/deepseek-reasonix-LTS/discussions/10748)。
 
 | 版本线 | 分支 | 状态 | 获取方式 |
 | --- | --- | --- | --- |
-| **Reasonix 2.x** | `studio`（当前分支） | 活跃开发 | [Studio 发布页](https://github.com/esengine/DeepSeek-Reasonix/releases?q=studio-v&expanded=true) |
-| **Reasonix 1.x** | [`main-v2`](https://github.com/esengine/DeepSeek-Reasonix/tree/main-v2) | 维护 / 稳定 | `npm i -g reasonix` · [桌面端下载](https://reasonix.io/?download=desktop#start) |
+| **Reasonix 2.x** | `studio`（当前分支） | 活跃开发 | [Studio 发布页](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true) |
+| **Reasonix 1.x** | [`main-v2`](https://github.com/nullsumlabs/deepseek-reasonix-LTS/tree/main-v2) | 维护 / 稳定 | `npm i -g @nullsumlabs/reasonix-lts` · [发布页](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases) |
 
 - **想要稳定**：继续使用 1.x。它会持续收到 Bug 修复、Provider / API 兼容、
   更新器和安全修复，但不再扩展核心架构。
@@ -126,7 +126,7 @@ Reasonix 分为两条版本线，调整的原因见[版本路线公告](https://
 
 ### Reasonix Studio（2.x）
 
-从最新的 [Studio 发布](https://github.com/esengine/DeepSeek-Reasonix/releases?q=studio-v&expanded=true)
+从最新的 [Studio 发布](https://github.com/nullsumlabs/deepseek-reasonix-LTS/releases?q=studio-v&expanded=true)
 下载对应平台的安装包（标签为 `studio-v2.*`；`-rc.N` 等候选版本标为预发布）：
 
 | 平台 | 安装包 | 架构 |
@@ -145,12 +145,11 @@ Reasonix 分为两条版本线，调整的原因见[版本路线公告](https://
 1.x CLI 在任意支持的平台上都可以通过 npm 安装，macOS 也可以使用 Homebrew：
 
 ```sh
-npm i -g reasonix                  # 任意系统;自动拉取对应平台的原生二进制
-brew install esengine/reasonix/reasonix   # macOS
+npm i -g @nullsumlabs/reasonix-lts                  # 任意系统;自动拉取对应平台的原生二进制
+brew install nullsumlabs/reasonix-lts/reasonix-lts   # macOS
 ```
 
-1.x 桌面端请前往[官方下载页](https://reasonix.io/?download=desktop#start)。
-Windows 安装器使用 Certum 代码签名证书签名。
+1.x 桌面端已不再分发：上游已归档，Reasonix LTS 只分发 CLI；Studio 桌面端在此也已冻结。
 
 ### VS Code 扩展
 
@@ -166,9 +165,9 @@ Windows 安装器使用 Certum 代码签名证书签名。
 克隆仓库；`studio` 构建 2.x，`main-v2` 构建 1.x：
 
 ```sh
-git clone https://github.com/esengine/DeepSeek-Reasonix.git
-cd DeepSeek-Reasonix
-git switch studio
+git clone https://github.com/nullsumlabs/deepseek-reasonix-LTS.git
+cd deepseek-reasonix-LTS
+git switch lts
 ```
 
 #### CLI
@@ -234,11 +233,11 @@ CLI 进阶用法和详细配置见 **[CLI 命令参考](./docs/CLI.zh-CN.md)**�
 
 ## Star 趋势
 
-<a href="https://www.star-history.com/?repos=esengine%2FDeepSeek-Reasonix&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=nullsumlabs%2Fdeepseek-reasonix-LTS&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/esengine/DeepSeek-Reasonix/star-history/assets/star-history/star-history-dark.svg" />
-   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/esengine/DeepSeek-Reasonix/star-history/assets/star-history/star-history-light.svg" />
-   <img alt="Star History Chart" src="https://raw.githubusercontent.com/esengine/DeepSeek-Reasonix/star-history/assets/star-history/star-history-light.svg" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/nullsumlabs/deepseek-reasonix-LTS/star-history/assets/star-history/star-history-dark.svg" />
+   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/nullsumlabs/deepseek-reasonix-LTS/star-history/assets/star-history/star-history-light.svg" />
+   <img alt="Star History Chart" src="https://raw.githubusercontent.com/nullsumlabs/deepseek-reasonix-LTS/star-history/assets/star-history/star-history-light.svg" />
  </picture>
 </a>
 
@@ -248,7 +247,7 @@ CLI 进阶用法和详细配置见 **[CLI 命令参考](./docs/CLI.zh-CN.md)**�
 
 下面这些朋友的工作塑造了 Reasonix 今天的样子 —— 当前按 commit 数统计的前 20 名贡献者。
 完整贡献者列表在
-[GitHub](https://github.com/esengine/DeepSeek-Reasonix/graphs/contributors?all=1)。
+[GitHub](https://github.com/nullsumlabs/deepseek-reasonix-LTS/graphs/contributors?all=1)。
 
 <!-- reasonix-top-contributors:start -->
 | Contributor | Contributor | Contributor | Contributor |
@@ -263,8 +262,8 @@ CLI 进阶用法和详细配置见 **[CLI 命令参考](./docs/CLI.zh-CN.md)**�
 特别感谢 [**Bernardxu123**](https://github.com/Bernardxu123) 设计的项目 logo和开场视频。
 
 <p align="center">
-  <a href="https://github.com/esengine/DeepSeek-Reasonix/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=esengine/DeepSeek-Reasonix&max=100&columns=12" alt="esengine/DeepSeek-Reasonix 贡献者" width="860"/>
+  <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=nullsumlabs/deepseek-reasonix-LTS&max=100&columns=12" alt="nullsumlabs/deepseek-reasonix-LTS 贡献者" width="860"/>
   </a>
 </p>
 
@@ -275,5 +274,5 @@ CLI 进阶用法和详细配置见 **[CLI 命令参考](./docs/CLI.zh-CN.md)**�
 <p align="center">
   <sub>MIT —— 见 <a href="./LICENSE">LICENSE</a></sub>
   <br/>
-  <sub>由 <a href="https://github.com/esengine/DeepSeek-Reasonix/graphs/contributors">esengine/DeepSeek-Reasonix</a> 社区共建</sub>
+  <sub>由 <a href="https://github.com/nullsumlabs/deepseek-reasonix-LTS/graphs/contributors">nullsumlabs/deepseek-reasonix-LTS</a> 社区共建</sub>
 </p>

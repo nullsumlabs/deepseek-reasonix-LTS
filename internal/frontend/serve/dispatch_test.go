@@ -231,7 +231,7 @@ func TestAnOpenedSessionNeverOutranksTheOneThatOpenedIt(t *testing.T) {
 	}{
 		"a sender that asks caps a pane that would start in yolo":                                {sender: "ask", start: "yolo", want: "ask"},
 		"a read-only sender yields a read-only pane":                                             {sender: "readOnly", start: "yolo", want: "readOnly"},
-		"a sender in yolo passes its own posture, no more":                                       {sender: "yolo", start: "ask", want: "yolo"},
+		"a sender in yolo arrives as auto, so the target's ask rules still ask":                  {sender: "yolo", start: "ask", want: "auto"},
 		"a sender that is planning has the pane plan":                                            {sender: "ask", start: "ask", want: "ask", plan: true},
 		"a sender that is not planning yields a pane that is not, whatever new panes default to": {sender: "ask", start: "ask", want: "ask", startPlan: true},
 	} {

@@ -22,8 +22,6 @@ run-name: Release Studio ${{ inputs.tag || github.ref_name }}
 # Windows and macOS both package in two steps because both need something done
 # to the bundle in between — a signature there, notarization here.
 on:
-  push:
-    tags: ['studio-v*']
   workflow_dispatch:
     inputs:
       tag:
@@ -268,7 +266,7 @@ jobs:
       # a Developer ID would break the next update rather than the first launch,
       # so this fails closed the way the desktop line's Authenticode gate does.
       - name: Require Apple signing
-        if: runner.os == 'macOS' && github.repository == 'esengine/DeepSeek-Reasonix'
+        if: runner.os == 'macOS' && github.repository == 'nullsumlabs/deepseek-reasonix-LTS'
         env:
           HAS_APPLE: ${{ secrets.APPLE_CERT_P12 != '' && secrets.APPLE_CERT_PASSWORD != '' && secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
         run: |
@@ -1305,7 +1303,7 @@ jobs:
   website:
     name: publish the Studio website changelog
     needs: [resolve, publish]
-    if: github.repository == 'esengine/DeepSeek-Reasonix' && needs.resolve.outputs.candidate != 'true'
+    if: github.repository == 'nullsumlabs/deepseek-reasonix-LTS' && needs.resolve.outputs.candidate != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1364,7 +1362,7 @@ jobs:
           APPROVED_SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           set -euo pipefail
-          repo=esengine/DeepSeek-Reasonix
+          repo=nullsumlabs/deepseek-reasonix-LTS
           stable_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           preview_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-preview\.(0|[1-9][0-9]*)$'
           tag="v${CLI_VERSION#v}"
@@ -1469,7 +1467,7 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/esengine/homebrew-reasonix.git" tap
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/nullsumlabs/homebrew-reasonix-lts.git" tap
           decision="$(node scripts/brew-cask-guard.mjs tap/Casks/reasonix.rb "${VERSION#v}")"
           case "$decision" in
             write) ;;

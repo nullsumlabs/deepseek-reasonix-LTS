@@ -1,11 +1,11 @@
-// Package account is the client for id.reasonix.io, the identity provider the
-// forum, the crash dashboard and (later) the skill registry all share.
+// Package account is the client for a Reasonix identity provider, the service
+// the forum, the crash dashboard and (later) the skill registry all share.
+// Reasonix LTS hosts none and does not call upstream's: the default below is
+// empty and REASONIX_ACCOUNTS_URL points the client at a compatible provider.
 //
 // Signing in uses the device flow: the client prints a short code the person
-// approves in their own browser. No embedded login form — a window without an
-// address bar teaches people to type their password wherever it is asked — and
-// no local callback port, which has nothing to open on an SSH or container
-// host. An account is never required to run Reasonix.
+// approves in their own browser, with no embedded login form and no local
+// callback port. An account is never required to run Reasonix.
 package account
 
 import (
@@ -22,11 +22,14 @@ import (
 	"reasonix/internal/contract/provider"
 )
 
-// DefaultBaseURL is the identity provider every Reasonix service consumes.
-const DefaultBaseURL = "https://id.reasonix.io"
+// DefaultBaseURL is empty in Reasonix LTS: upstream's identity provider is not
+// the fork's to use, and the fork hosts none. Point REASONIX_ACCOUNTS_URL at a
+// compatible identity provider to enable sign-in.
+const DefaultBaseURL = ""
 
 // Poll outcomes the device flow reports in-band rather than as failures.
 var (
+	ErrUnavailable  = errors.New("account: no identity service is configured (set REASONIX_ACCOUNTS_URL to use one)")
 	ErrPending      = errors.New("account: authorization pending")
 	ErrSlowDown     = errors.New("account: polling too fast")
 	ErrDenied       = errors.New("account: the sign-in request was denied")
@@ -251,6 +254,9 @@ func (c *Client) doLimit(ctx context.Context, method, path, token string, body, 
 }
 
 func (c *Client) doHeaders(ctx context.Context, method, path string, headers map[string]string, body, out any, limit int64) error {
+	if c.BaseURL == "" {
+		return ErrUnavailable
+	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)

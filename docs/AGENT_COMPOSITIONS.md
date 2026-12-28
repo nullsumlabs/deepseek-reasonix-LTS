@@ -406,7 +406,7 @@ The original JSON `{workspace, content}` request remains supported on this same
 route. Neither transport grants trust or starts programs.
 
 The open conversation-import proposal
-[#13728](https://github.com/esengine/DeepSeek-Reasonix/issues/13728) should reuse
+[#13728](https://github.com/nullsumlabs/deepseek-reasonix-LTS/issues/13728) should reuse
 this decoder and limits rather than introduce a second parser; this entry will
 move to that common flow when it lands.
 

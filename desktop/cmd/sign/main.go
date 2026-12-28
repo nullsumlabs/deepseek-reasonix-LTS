@@ -184,7 +184,7 @@ func signFiles(files []string) error {
 func genManifest(dir, version, tag string, notesVersions ...string) error {
 	repo := os.Getenv("GITHUB_REPOSITORY")
 	if repo == "" || repo == "esengine/reasonix" {
-		repo = "esengine/DeepSeek-Reasonix"
+		repo = "nullsumlabs/deepseek-reasonix-LTS"
 	}
 	notesVersion := version
 	if len(notesVersions) > 1 {

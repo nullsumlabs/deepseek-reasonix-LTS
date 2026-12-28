@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const { spawnSync } = require("node:child_process");
 
-const pkg = `@reasonix/cli-${process.platform}-${process.arch}`;
+const pkg = `@nullsumlabs/reasonix-lts-${process.platform}-${process.arch}`;
 const exe = `reasonix${process.platform === "win32" ? ".exe" : ""}`;
 
 let binary;
@@ -11,7 +11,7 @@ try {
   console.error(
     `reasonix: no prebuilt binary for ${process.platform}-${process.arch}.\n` +
       `Install the matching optional package (${pkg}), or build from source:\n` +
-      `  https://github.com/esengine/DeepSeek-Reasonix`,
+      `  https://github.com/nullsumlabs/deepseek-reasonix-LTS`,
   );
   process.exit(1);
 }

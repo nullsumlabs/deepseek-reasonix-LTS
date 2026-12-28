@@ -38,7 +38,7 @@ test("the command prints the decision and fails with an error annotation when un
 });
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const workflowLines = readFileSync(path.join(here, "../.github/workflows/release-studio.yml"), "utf8").split("\n");
+const workflowLines = readFileSync(path.join(here, "../.github/workflows/lts-release.yml"), "utf8").split("\n");
 
 function stepRun(name) {
   const at = workflowLines.findIndex((l) => l.trim() === `- name: ${name}`);
@@ -61,7 +61,7 @@ function runStep(tapCask, { brokenNode = false } = {}) {
   mkdirSync(bin);
   writeFileSync(
     path.join(bin, "git"),
-    `#!/bin/sh\nif [ "$1" = clone ]; then mkdir -p tap/Casks; printf '%s' "$STUB_CASK" > tap/Casks/reasonix.rb; fi\nexit 0\n`,
+    `#!/bin/sh\nif [ "$1" = clone ]; then mkdir -p tap/Casks; printf '%s' "$STUB_CASK" > tap/Casks/reasonix-lts.rb; fi\nexit 0\n`,
     { mode: 0o755 },
   );
   if (brokenNode) writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -78,7 +78,7 @@ function runStep(tapCask, { brokenNode = false } = {}) {
     encoding: "utf8",
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_CASK: tapCask, TAP_TOKEN: "t", VERSION: "v2.27.0", TAG: "v2.27.0" },
   });
-  return { ...result, cask: readFileSync(path.join(dir, "tap/Casks/reasonix.rb"), "utf8") };
+  return { ...result, cask: readFileSync(path.join(dir, "tap/Casks/reasonix-lts.rb"), "utf8") };
 }
 
 test("the step leaves a newer cask untouched", () => {

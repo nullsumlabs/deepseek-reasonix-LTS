@@ -48,7 +48,7 @@ func TestTUIFirstRunAsksBeforeAnyTelemetryStarts(t *testing.T) {
 	if got.savedAtRun != "auto" {
 		t.Fatalf("telemetry started with saved mode %q, before the answer was stored", got.savedAtRun)
 	}
-	if !strings.Contains(out.String(), "[Y/n]") || !strings.Contains(out.String(), "crash.reasonix.io") {
+	if !strings.Contains(out.String(), "[Y/n]") || !strings.Contains(out.String(), "CLI usage statistics") {
 		t.Fatalf("prompt = %q", out.String())
 	}
 	o := got.opts

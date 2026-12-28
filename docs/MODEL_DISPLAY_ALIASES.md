@@ -46,4 +46,4 @@ when editing a provider preserve existing aliases.
 
 Resolver-backed remote panes use their resolver's catalog. This machine's local
 aliases are never overlaid onto that catalog. Removing fetched models is a
-separate part of [#11774](https://github.com/esengine/DeepSeek-Reasonix/issues/11774).
+separate part of [#11774](https://github.com/nullsumlabs/deepseek-reasonix-LTS/issues/11774).

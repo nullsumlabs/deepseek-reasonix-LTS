@@ -72,7 +72,7 @@ not file-level mutual exclusion, process-scope completion, automatic isolation,
 result integration, recovery journaling or root-budget enforcement. Asynchronous
 hooks and processes require their own physical-lifetime integration.
 
-The accepted [job finalization owner](https://github.com/esengine/DeepSeek-Reasonix/pull/14469)
+The accepted [job finalization owner](https://github.com/nullsumlabs/deepseek-reasonix-LTS/pull/14469)
 may prove that a closure will not be invoked.
 
 Task/fleet register returned writer-token cleanup with that owner alongside

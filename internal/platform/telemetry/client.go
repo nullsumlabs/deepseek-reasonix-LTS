@@ -21,7 +21,10 @@ import (
 	"reasonix/internal/contract/surface"
 )
 
-var endpoint = "https://crash.reasonix.io/v1"
+// endpoint is empty in Reasonix LTS: upstream's telemetry collector is not the
+// fork's to send to, and the fork hosts none. Retired is true by default, so
+// nothing is queued; tests of the sender set this to their own server.
+var endpoint = ""
 
 var uploadSignals = map[string]bool{
 	"finish_reason": true, "empty_final": true, "provider_error": true,

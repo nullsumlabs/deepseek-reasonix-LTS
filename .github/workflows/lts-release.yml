@@ -1,0 +1,215 @@
+name: Release Reasonix LTS CLI
+
+# The fork's one release line. A strict vMAJOR.MINOR.PATCH tag (the shape
+# `reasonix upgrade` accepts) builds the six CLI archives, publishes them with
+# SHA256SUMS as a GitHub release, publishes the npm packages and updates the
+# fork's Homebrew cask. Studio desktop releases are not built by the fork.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing vMAJOR.MINOR.PATCH tag to publish"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lts-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: resolve the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      sha: ${{ steps.v.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - id: v
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag || github.ref_name }}"
+          if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::tag $tag is not a strict vMAJOR.MINOR.PATCH release tag"
+            exit 1
+          fi
+          sha="$(git rev-parse HEAD)"
+          tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null || true)"
+          if [ "$tagged" != "$sha" ]; then
+            echo "::error::tag $tag does not point at $sha"
+            exit 1
+          fi
+          { echo "tag=$tag"; echo "version=$tag"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build the CLI archives
+    needs: resolve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The page every archive carries beside the executable, built once here
+      # rather than once per target: serve.FindPage looks for
+      # frontend-next/dist next to the binary.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+          run_install: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: desktop/frontend-next/pnpm-lock.yaml
+
+      - name: Build the page
+        working-directory: desktop/frontend-next
+        run: pnpm install --frozen-lockfile && pnpm build
+
+      # Every target the release line claims to support, from one runner: the
+      # CLI is CGO-free, so none of them needs a toolchain of its own.
+      - name: Cross-compile and archive
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          PAGE_DIR: desktop/frontend-next/dist
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          pkg=reasonix/internal/tools/productdocs
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"; arch="${target#*/}"; ext=""
+            [ "$os" = windows ] && ext=".exe"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=$VERSION -X main.gitCommit=${SHA:0:12} -X main.buildTimeUTC=$built -X $pkg.linkedVersion=$VERSION -X $pkg.linkedRevision=$SHA" \
+              -o "reasonix$ext" ./cmd/reasonix
+            scripts/package-cli-archive.sh "$os" "$arch" "reasonix$ext" "$PAGE_DIR" dist
+            rm -f "reasonix$ext"
+          done
+          # The digest list the updater verifies against.
+          (cd dist && sha256sum reasonix-* > SHA256SUMS)
+          ls -la dist
+
+      - name: Check the set is complete
+        run: python3 scripts/check-cli-archives.py dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-archives
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish the release, npm and the cask
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    # id-token lets npm publish --provenance attach a Sigstore attestation; the
+    # registry token still authenticates the publish itself.
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-archives
+          path: cli-archives
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          version_notes="release-notes/lts/${VERSION#v}.md"
+          if [ -f "$version_notes" ]; then
+            cp "$version_notes" "$notes"
+          else
+            printf 'Reasonix LTS %s\n\nCLI archives for darwin, linux and windows on amd64 and arm64, with SHA256SUMS.\n' "$VERSION" > "$notes"
+          fi
+          assets=(cli-archives/*)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Reasonix LTS $VERSION" --notes-file "$notes"
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --title "Reasonix LTS $VERSION" --notes-file "$notes"
+          fi
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: node npm/build.mjs "$VERSION" --publish
+
+      - name: Update the Homebrew cask
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/nullsumlabs/homebrew-reasonix-lts.git" tap
+          cask="tap/Casks/reasonix-lts.rb"
+          if [ -f "$cask" ]; then
+            decision="$(node scripts/brew-cask-guard.mjs "$cask" "${VERSION#v}")"
+            case "$decision" in
+              write) ;;
+              skip)
+                echo "the tap's cask is newer than ${VERSION#v}; leaving it"
+                exit 0
+                ;;
+              *)
+                echo "::error::unexpected cask guard decision: '$decision'"
+                exit 1
+                ;;
+            esac
+          fi
+          bash scripts/render-brew-cask.sh "${VERSION#v}" "$TAG" cli-archives/SHA256SUMS > "$cask"
+          cd tap
+          git add Casks/reasonix-lts.rb
+          if git diff --cached --quiet; then
+            echo "cask already at ${VERSION#v}"
+            exit 0
+          fi
+          git -c user.name=reasonix -c user.email=reasonix@deepseek.com commit -m "reasonix-lts ${VERSION#v}"
+          git push origin HEAD:main

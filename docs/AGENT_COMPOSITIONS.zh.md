@@ -243,7 +243,7 @@ Hook 保留直接引用的文件，并为常见脚本格式保留同目录依赖
 `POST /tree/sessions/import-native?workspace=...` 接收原始 `application/json` 文件；
 同一路径原有 `{workspace, content}` JSON 请求继续兼容。
 
-会话导入提案 [#13728](https://github.com/esengine/DeepSeek-Reasonix/issues/13728) 仍在开放中；
+会话导入提案 [#13728](https://github.com/nullsumlabs/deepseek-reasonix-LTS/issues/13728) 仍在开放中；
 后续共用此解码器和限制，落地时把此入口接到统一流程，避免第二套解析规则。
 
 配置备份 version 3 同时包含个人预设声明及个人默认选择。

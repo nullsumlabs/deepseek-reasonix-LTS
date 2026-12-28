@@ -19,7 +19,7 @@ function fixture() {
   return rows;
 }
 
-const excluded = thanksExclusions("esengine/DeepSeek-Reasonix", {});
+const excluded = thanksExclusions("nullsumlabs/deepseek-reasonix-LTS", {});
 
 test("owner, alias, tool identity, bot and unlinked anonymous entries are left out", () => {
   const top = selectTop(fixture(), excluded);

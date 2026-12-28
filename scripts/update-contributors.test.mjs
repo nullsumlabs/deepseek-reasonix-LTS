@@ -23,7 +23,7 @@ test("the repository owner is left out, whatever the case, and nobody else moves
     { login: "b", type: "User", contributions: 3 },
     { login: "a", type: "User", contributions: 3 },
   ];
-  assert.equal(ownerOf("esengine/DeepSeek-Reasonix"), "esengine");
+  assert.equal(ownerOf("nullsumlabs/deepseek-reasonix-LTS"), "esengine");
   assert.deepEqual(loginsFrom(rows, "owner"), ["a", "b"]);
   assert.deepEqual(loginsFrom(rows, "owner"), loginsFrom([...rows].reverse(), "owner"));
   assert.deepEqual(loginsFrom(rows), ["Owner", "a", "b"]);

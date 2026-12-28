@@ -1,7 +1,7 @@
 # Desktop surface evaluation
 
 This protocol supplies the fixed-task trajectory comparison required by
-[RFC #12584](https://github.com/esengine/DeepSeek-Reasonix/issues/12584).
+[RFC #12584](https://github.com/nullsumlabs/deepseek-reasonix-LTS/issues/12584).
 There are no measured results yet. Component tests and scripted providers prove
 delivery, validation and replay; they do not measure a model's choice of interface
 or a person's effort.

@@ -19,7 +19,10 @@ import (
 )
 
 const (
-	registryHost    = "crash.reasonix.io"
+	// registryHost is empty in Reasonix LTS: the community registry belongs to
+	// upstream and the fork hosts none, so NewClient builds a client that says
+	// so instead of calling a service the fork cannot vouch for.
+	registryHost    = ""
 	requestTimeout  = 15 * time.Second
 	maxListBody     = 1 << 20
 	maxDetailBody   = 512 << 10
@@ -29,6 +32,10 @@ const (
 var (
 	// ErrUnreachable: the registry could not be reached at all.
 	ErrUnreachable = errors.New("market: registry unreachable")
+	// ErrRegistryUnavailable: Reasonix LTS hosts no community registry. It
+	// wraps ErrUnreachable so every caller treats it as "no registry answer"
+	// rather than a different failure mode.
+	ErrRegistryUnavailable = fmt.Errorf("%w: the community registry is not hosted by Reasonix LTS", ErrUnreachable)
 	// ErrBadResponse: the registry answered with something other than the
 	// documented JSON — a non-2xx status, a redirect, or an oversized body.
 	ErrBadResponse = errors.New("market: registry answered unexpectedly")
@@ -352,6 +359,12 @@ func (c *Client) sendWith(ctx context.Context, method, path string, query url.Va
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		// With no registry host configured (Reasonix LTS hosts none) the
+		// request cannot be sent at all; say that rather than the generic
+		// transport error.
+		if c.base.Host == "" {
+			return nil, nil, ErrRegistryUnavailable
+		}
 		return nil, nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()

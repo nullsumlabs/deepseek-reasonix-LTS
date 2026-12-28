@@ -39,7 +39,7 @@ mkdirSync(STAGE, { recursive: true });
 
 const subPackages = [];
 for (const t of TARGETS) {
-  const name = `@reasonix/cli-${t.node}`;
+  const name = `@nullsumlabs/reasonix-lts-${t.node}`;
   const dir = join(STAGE, `cli-${t.node}`);
   const exe = t.goos === "windows" ? "reasonix.exe" : "reasonix";
   mkdirSync(join(dir, "bin"), { recursive: true });
@@ -76,7 +76,7 @@ for (const t of TARGETS) {
         license: "MIT",
         repository: {
           type: "git",
-          url: "git+https://github.com/esengine/DeepSeek-Reasonix.git",
+          url: "git+https://github.com/nullsumlabs/deepseek-reasonix-LTS.git",
         },
         reasonixCandidateSha: candidateSha,
       },
@@ -87,10 +87,11 @@ for (const t of TARGETS) {
   subPackages.push({ name, dir });
 }
 
-const mainDir = join(STAGE, "reasonix");
+const mainDir = join(STAGE, "reasonix-lts");
 mkdirSync(mainDir, { recursive: true });
 cpSync(join(HERE, "reasonix", "bin"), join(mainDir, "bin"), { recursive: true });
 cpSync(join(ROOT, "README.md"), join(mainDir, "README.md"));
+cpSync(join(ROOT, "LICENSE"), join(mainDir, "LICENSE"));
 
 const mainPkg = JSON.parse(
   readFileSync(join(HERE, "reasonix", "package.json"), "utf8"),
@@ -114,7 +115,7 @@ if (!publish) {
 // reuses packages that already prove the same candidate SHA, fills only missing
 // packages, and never moves latest/next/canary back to an older version.
 publishPackages({
-  packages: [...subPackages, { name: "reasonix", dir: mainDir }],
+  packages: [...subPackages, { name: mainPkg.name, dir: mainDir }],
   version,
   candidateSha,
 });

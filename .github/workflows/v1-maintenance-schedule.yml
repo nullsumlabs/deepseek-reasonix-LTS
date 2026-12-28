@@ -5,9 +5,6 @@ name: 1.x nightly monitoring
 # from here on that branch. Their push and pull_request gates run on main-v2 as
 # before.
 on:
-  schedule:
-    - cron: "17 3 * * *"
-    - cron: "43 4 * * *"
   workflow_dispatch:
 
 permissions:

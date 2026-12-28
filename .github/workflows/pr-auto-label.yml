@@ -8,8 +8,7 @@ name: Auto-label PRs
 # needed to label PRs from forks; actions/labeler only reads the diff file list
 # (it never checks out or runs PR code), so this is safe.
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_dispatch:
 
 permissions:
   contents: read

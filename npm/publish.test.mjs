@@ -24,7 +24,7 @@ function fixture(
   const root = mkdtempSync(join(tmpdir(), "reasonix-npm-publish-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
-  const packages = ["@reasonix/cli-linux-x64", "reasonix"].map((name, index) => {
+  const packages = ["@nullsumlabs/reasonix-lts-linux-x64", "@nullsumlabs/reasonix-lts"].map((name, index) => {
     const dir = join(root, `package-${index}`);
     mkdirSync(dir);
     writeFileSync(

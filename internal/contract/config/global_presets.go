@@ -21,8 +21,8 @@ var (
 // traffic is anonymous in its rankings.
 func openRouterAttributionHeaders() map[string]string {
 	return map[string]string{
-		"HTTP-Referer":            "https://reasonix.io",
-		"X-OpenRouter-Title":      "Reasonix",
+		"HTTP-Referer":            "https://github.com/nullsumlabs/deepseek-reasonix-LTS",
+		"X-OpenRouter-Title":      "Reasonix LTS",
 		"X-OpenRouter-Categories": "cli-agent",
 	}
 }

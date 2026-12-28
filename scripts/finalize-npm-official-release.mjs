@@ -21,10 +21,10 @@ if (!Number.isSafeInteger(verifyAttempts) || verifyAttempts < 1) {
 }
 
 const packages = [
-  "reasonix",
-  "@reasonix/cli-darwin-arm64", "@reasonix/cli-darwin-x64",
-  "@reasonix/cli-linux-arm64", "@reasonix/cli-linux-x64",
-  "@reasonix/cli-win32-arm64", "@reasonix/cli-win32-x64",
+  "@nullsumlabs/reasonix-lts",
+  "@nullsumlabs/reasonix-lts-darwin-arm64", "@nullsumlabs/reasonix-lts-darwin-x64",
+  "@nullsumlabs/reasonix-lts-linux-arm64", "@nullsumlabs/reasonix-lts-linux-x64",
+  "@nullsumlabs/reasonix-lts-win32-arm64", "@nullsumlabs/reasonix-lts-win32-x64",
 ];
 
 const OFFICIAL_ALIASES = ["latest", "canary", "next"];

@@ -2,15 +2,6 @@ name: Update Star History chart
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main-v2
-    paths:
-      - '.github/workflows/update-star-history.yml'
-      - 'scripts/update-star-history.mjs'
-      - 'scripts/update-star-history.test.mjs'
-  schedule:
-    - cron: '23 */3 * * *'
 
 permissions:
   contents: write
@@ -21,7 +12,7 @@ concurrency:
 
 jobs:
   update:
-    if: github.repository == 'esengine/DeepSeek-Reasonix'
+    if: github.repository == 'nullsumlabs/deepseek-reasonix-LTS'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

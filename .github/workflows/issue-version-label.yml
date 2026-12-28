@@ -5,8 +5,7 @@ name: Label issue version
 # the submitted value and applies the matching label on their behalf:
 # 0.x -> v1 (TypeScript), 1.x -> v2 (main-v2), 2.x -> v3 (studio).
 on:
-  issues:
-    types: [opened, edited]
+  workflow_dispatch:
 
 permissions:
   issues: write

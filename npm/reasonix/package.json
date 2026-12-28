@@ -1,5 +1,5 @@
 {
-  "name": "reasonix",
+  "name": "@nullsumlabs/reasonix-lts",
   "version": "0.0.0",
   "description": "Cache-first DeepSeek coding agent for the terminal.",
   "bin": {
@@ -12,13 +12,13 @@
     "node": ">=18"
   },
   "license": "MIT",
-  "homepage": "https://github.com/esengine/DeepSeek-Reasonix#readme",
+  "homepage": "https://github.com/nullsumlabs/deepseek-reasonix-LTS#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/esengine/DeepSeek-Reasonix.git"
+    "url": "git+https://github.com/nullsumlabs/deepseek-reasonix-LTS.git"
   },
   "bugs": {
-    "url": "https://github.com/esengine/DeepSeek-Reasonix/issues"
+    "url": "https://github.com/nullsumlabs/deepseek-reasonix-LTS/issues"
   },
   "keywords": [
     "deepseek",
@@ -29,11 +29,11 @@
     "tui"
   ],
   "optionalDependencies": {
-    "@reasonix/cli-darwin-arm64": "0.0.0",
-    "@reasonix/cli-darwin-x64": "0.0.0",
-    "@reasonix/cli-linux-arm64": "0.0.0",
-    "@reasonix/cli-linux-x64": "0.0.0",
-    "@reasonix/cli-win32-arm64": "0.0.0",
-    "@reasonix/cli-win32-x64": "0.0.0"
+    "@nullsumlabs/reasonix-lts-darwin-arm64": "0.0.0",
+    "@nullsumlabs/reasonix-lts-darwin-x64": "0.0.0",
+    "@nullsumlabs/reasonix-lts-linux-arm64": "0.0.0",
+    "@nullsumlabs/reasonix-lts-linux-x64": "0.0.0",
+    "@nullsumlabs/reasonix-lts-win32-arm64": "0.0.0",
+    "@nullsumlabs/reasonix-lts-win32-x64": "0.0.0"
   }
 }

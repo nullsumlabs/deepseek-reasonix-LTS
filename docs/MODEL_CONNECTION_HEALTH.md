@@ -76,6 +76,6 @@ proxy configuration invalidates the cache. Results are kept in memory only.
 | `desktop.provider_health_checks` | Absent means off / 缺省关闭 | User-global opt-in only / 仅用户全局配置可开启 |
 
 Requirements and scope decisions / 需求与范围记录:
-[Discussion #14617](https://github.com/esengine/DeepSeek-Reasonix/issues/14617).
+[Discussion #14617](https://github.com/nullsumlabs/deepseek-reasonix-LTS/issues/14617).
 The grouped layout is retained per maintainer feedback / 按维护者反馈保留分组布局:
-[Review](https://github.com/esengine/DeepSeek-Reasonix/pull/14634#issuecomment-6449927590).
+[Review](https://github.com/nullsumlabs/deepseek-reasonix-LTS/pull/14634#issuecomment-6449927590).

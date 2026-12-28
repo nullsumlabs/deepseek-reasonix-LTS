@@ -313,34 +313,17 @@ func TestTheWindowDrivesTheShareOverItsRoutes(t *testing.T) {
 	}
 }
 
-func TestCloudOfferUsesOnlyTheAccountGatedDeviceIdentity(t *testing.T) {
+func TestCloudOfferIsUnavailableInLTS(t *testing.T) {
 	share := NewDeviceShare(nil)
 	share.setCloudStatus(func() CloudRemoteStatus {
 		return CloudRemoteStatus{DeviceID: "device/with space", Name: "Home Mac", Online: true}
 	})
-	offer, err := share.CloudOffer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if offer.URL != "https://reasonix.io/remote/?device=device%2Fwith+space" || !strings.HasPrefix(offer.QR, "<svg") {
-		t.Fatalf("CloudOffer() = %+v, want the public account-gated route and its QR", offer)
-	}
-	if strings.Contains(offer.URL, "token") || strings.Contains(offer.URL, "credential") {
-		t.Fatalf("CloudOffer() exposed a credential: %s", offer.URL)
+	if offer, err := share.CloudOffer(); err == nil {
+		t.Fatalf("CloudOffer() = %+v, want it unavailable: LTS hosts no remote page", offer)
 	}
 }
 
-func TestCloudOfferRequiresAnOnlineStudio(t *testing.T) {
-	share := NewDeviceShare(nil)
-	share.setCloudStatus(func() CloudRemoteStatus {
-		return CloudRemoteStatus{DeviceID: "offline", Online: false}
-	})
-	if _, err := share.CloudOffer(); err == nil {
-		t.Fatal("CloudOffer() succeeded for an offline Studio")
-	}
-}
-
-func TestTheWindowCanRequestACloudQR(t *testing.T) {
+func TestTheWindowIsToldACloudQRIsUnavailable(t *testing.T) {
 	rig := newShareRig(t)
 	rig.hub.SetCloudRemoteStatus(func() CloudRemoteStatus {
 		return CloudRemoteStatus{DeviceID: "abc123", Name: "Home Mac", Online: true}
@@ -350,10 +333,15 @@ func TestTheWindowCanRequestACloudQR(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var offer CloudShareOffer
-	_ = json.NewDecoder(resp.Body).Decode(&offer)
-	if resp.StatusCode != http.StatusOK || offer.URL != "https://reasonix.io/remote/?device=abc123" {
-		t.Fatalf("POST /share/cloud-offer = %d %+v", resp.StatusCode, offer)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("POST /share/cloud-offer = %d, want 409 %s", resp.StatusCode, codeShareCloud)
+	}
+	var refusal struct {
+		Error string `json:"code"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&refusal)
+	if refusal.Error != codeShareCloud {
+		t.Fatalf("refusal = %+v, want code %s", refusal, codeShareCloud)
 	}
 }
 

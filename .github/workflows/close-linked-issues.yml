@@ -4,9 +4,7 @@ name: Close linked issues
 # into the default branch. This does the same for the 1.x line. It reads the
 # merged pull request's description and never checks out its code.
 on:
-  pull_request_target:
-    types: [closed]
-    branches: [main-v2]
+  workflow_dispatch:
 
 permissions:
   issues: write

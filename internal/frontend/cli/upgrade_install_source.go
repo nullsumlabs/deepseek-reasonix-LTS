@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	npmPlatformPkgPrefix = "@reasonix/cli-"
+	npmPlatformPkgPrefix = "@nullsumlabs/reasonix-lts-"
 	brewCaskName         = "reasonix"
 )
 

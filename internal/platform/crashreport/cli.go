@@ -39,7 +39,11 @@ const (
 	maxFieldBytes        = 4 << 10
 )
 
-var reportEndpoint = "https://crash.reasonix.io/v1/report"
+// reportEndpoint is empty in Reasonix LTS: upstream's crash collector is not
+// the fork's to send to, and the fork hosts none. reportsRetired is true by
+// default, so nothing is sent; tests of the sender point this at their own
+// server.
+var reportEndpoint = ""
 
 // reportsRetired is the end of service; tests of the sender lift it.
 var reportsRetired = true

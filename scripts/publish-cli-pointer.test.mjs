@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, "publish-cli-pointer.sh");
-const repo = "esengine/DeepSeek-Reasonix";
+const repo = "nullsumlabs/deepseek-reasonix-LTS";
 const bucket = "bkt";
 
 const names = [
@@ -358,7 +358,7 @@ fs.appendFileSync(path.join(dir, "api.log"), target + "|" + process.env.GH_TOKEN
 const e = process.env;
 if (args[0] !== "api") { console.error("unexpected gh call"); process.exit(2); }
 if (target === "user") console.log(JSON.stringify({ type: "User", login: e.STUB_LOGIN || "esengine" }));
-else if (target === "repos/esengine/DeepSeek-Reasonix") console.log("true");
+else if (target === "repos/nullsumlabs/deepseek-reasonix-LTS") console.log("true");
 else if (target.includes("/commits/")) console.log(e.STUB_TAG_SHA);
 else if (target.includes("/compare/")) console.log(e.STUB_COMPARE || "behind");
 else if (target.includes("/git/ref/tags/")) {
@@ -412,7 +412,7 @@ test("the tag job creates v<version> on the studio commit and only the identity 
   assert.match(created, /ref=refs\/tags\/v2\.24\.0 -f sha=a{40}/);
   for (const line of api.trim().split("\n")) {
     const [target, token] = line.split("|");
-    const writes = target === "user" || target === "repos/esengine/DeepSeek-Reasonix" || target.endsWith("/git/refs");
+    const writes = target === "user" || target === "repos/nullsumlabs/deepseek-reasonix-LTS" || target.endsWith("/git/refs");
     assert.equal(token, writes ? "tag-token" : "read-token", target);
   }
   assert.equal(tagJob({ version: "v2.25.0-preview.1" }).result.status, 0);

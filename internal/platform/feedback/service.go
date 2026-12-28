@@ -21,7 +21,11 @@ import (
 )
 
 const (
-	defaultBase  = "https://crash.reasonix.io"
+	// defaultBase is empty in Reasonix LTS: upstream's feedback service is not
+	// the fork's to send to, and the fork hosts none. REASONIX_FEEDBACK_URL (or
+	// Config.Base) points the client at a compatible service; FeedbackRetired
+	// in assembly/boot keeps every frontend from building one by default.
+	defaultBase  = ""
 	baseEnv      = "REASONIX_FEEDBACK_URL"
 	snippetRunes = 80
 )

@@ -17,8 +17,6 @@ on:
         required: false
         default: '40'
         type: string
-  schedule:
-    - cron: '17 3 * * 1'
   push:
     branches:
       - main-v2
@@ -37,7 +35,7 @@ concurrency:
 
 jobs:
   sweep:
-    if: github.repository == 'esengine/DeepSeek-Reasonix'
+    if: github.repository == 'nullsumlabs/deepseek-reasonix-LTS'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
