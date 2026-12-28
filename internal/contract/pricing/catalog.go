@@ -71,7 +71,8 @@ const checkedOn = "2026-08-22"
 // deepseekCheckedOn is when the DeepSeek rows were last read off that vendor's
 // page. Separate from checkedOn, because confirming one vendor's prices says
 // nothing about another's and a shared date would claim that it did.
-const deepseekCheckedOn = "2026-09-13"
+// 2026-12-28: make pricecheck re-read the USD and CNY pages and every row agreed.
+const deepseekCheckedOn = "2026-12-28"
 
 // mimoCheckedOn is when the V2.6 rows were read off the vendor's own docs.
 const mimoCheckedOn = "2026-10-06"
