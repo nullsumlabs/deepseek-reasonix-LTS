@@ -16,7 +16,7 @@ require (
 	fyne.io/systray v1.12.3-0.20260814134402-f60f01be81c6
 	github.com/BurntSushi/toml v1.6.0
 	github.com/UserExistsError/conpty v0.1.4
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/google/uuid v1.6.0
